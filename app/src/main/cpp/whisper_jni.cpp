@@ -111,6 +111,14 @@ static std::vector<Region> windows(const std::vector<Region> &regions, int64_t t
 
 struct TimedWord { int64_t t0, t1; std::string text; };
 
+/**
+ * DTW (matching each token to the sound through the model's attention) marks a word this long after
+ * it starts to be heard: about 260 ms on speech with known word times (base, small and Hinglish
+ * models), about 100 ms on game audio compared with a larger model. This sits between the two.
+ * Whisper's own token times were typically 0.5 s or more off.
+ */
+static const int64_t DTW_LEAD_MS = 200;
+
 /** Recognises samples [fromMs, toMs) and adds whole words (built from whisper's tokens) to [words]. */
 static bool decode(whisper_context *ctx, const whisper_full_params &wp, const std::vector<float> &s,
                    int64_t fromMs, int64_t toMs, std::vector<TimedWord> &words) {
@@ -123,7 +131,12 @@ static bool decode(whisper_context *ctx, const whisper_full_params &wp, const st
     for (int i = 0; i < segs; i++) {
         TimedWord cur{-1, -1, ""};
         auto flush = [&]() {
-            if (!cur.text.empty()) words.push_back(cur);
+            if (!cur.text.empty()) {
+                // Words never go back in time.
+                if (!words.empty()) cur.t0 = std::max(cur.t0, words.back().t0 + 1);
+                cur.t1 = std::max(cur.t1, cur.t0 + 120);
+                words.push_back(cur);
+            }
             cur = {-1, -1, ""};
         };
         int nt = whisper_full_n_tokens(ctx, i);
@@ -134,8 +147,13 @@ static bool decode(whisper_context *ctx, const whisper_full_params &wp, const st
             // A token starting with a space starts a new word. Hindi letters can span two tokens: the
             // bytes are joined first, so a letter is never cut in half.
             if (t[0] == ' ' && !cur.text.empty()) flush();
-            int64_t t0 = whisper_full_get_token_t0(ctx, i, k) * 10 + fromMs;
-            int64_t t1 = whisper_full_get_token_t1(ctx, i, k) * 10 + fromMs;
+            const whisper_token_data data = whisper_full_get_token_data(ctx, i, k);
+            int64_t t0 = data.t0 * 10 + fromMs;
+            int64_t t1 = data.t1 * 10 + fromMs;
+            if (data.t_dtw >= 0) {
+                t0 = std::max(fromMs, data.t_dtw * 10 + fromMs - DTW_LEAD_MS);
+                t1 = data.t_dtw * 10 + fromMs;
+            }
             if (cur.t0 < 0) cur.t0 = t0;
             cur.t1 = std::max(cur.t1, t1);
             cur.text += t;
@@ -148,7 +166,8 @@ static bool decode(whisper_context *ctx, const whisper_full_params &wp, const st
 extern "C" {
 
 JNIEXPORT jlong JNICALL
-Java_com_anintellectualcompany_masterclip_engine_WhisperLib_init(JNIEnv *env, jobject, jstring path, jstring libDir) {
+Java_com_anintellectualcompany_masterclip_engine_WhisperLib_init(JNIEnv *env, jobject, jstring path, jstring libDir,
+                                                                jboolean smallModel) {
 #ifdef GGML_BACKEND_DL
     std::string d = jstr(env, libDir);
     ggml_backend_load_all_from_path(d.c_str());
@@ -158,6 +177,9 @@ Java_com_anintellectualcompany_masterclip_engine_WhisperLib_init(JNIEnv *env, jo
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
     cp.flash_attn = true;
+    // Word times come from DTW, so each caption shows when its word is said.
+    cp.dtw_token_timestamps = true;
+    cp.dtw_aheads_preset = smallModel ? WHISPER_AHEADS_SMALL : WHISPER_AHEADS_BASE;
     whisper_context *ctx = whisper_init_from_file_with_params(p.c_str(), cp);
     __android_log_print(ANDROID_LOG_INFO, "MasterClip", "whisper system: %s", whisper_print_system_info());
     return reinterpret_cast<jlong>(ctx);

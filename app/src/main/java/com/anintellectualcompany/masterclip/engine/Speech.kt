@@ -27,7 +27,8 @@ import kotlin.math.min
 /** JNI side: whisper.cpp built with the NDK (see app/src/main/cpp). */
 object WhisperLib {
     init { System.loadLibrary("mcwhisper") }
-    external fun init(path: String, libDir: String): Long
+    /** [smallModel] picks which attention heads time the words: SMALL's, otherwise BASE's. */
+    external fun init(path: String, libDir: String, smallModel: Boolean): Long
     external fun free(handle: Long)
 
     /** [vadModel] empty = listen to everything; [beam] 1 = greedy (fastest). */
@@ -190,7 +191,10 @@ object Speech {
         withContext(Dispatchers.Default) {
             if (handle != 0L && loaded != model) { WhisperLib.free(handle); handle = 0L; loaded = null }
             if (handle == 0L) {
-                handle = WhisperLib.init(modelFile(context, model).absolutePath, context.applicationInfo.nativeLibraryDir)
+                handle = WhisperLib.init(
+                    modelFile(context, model).absolutePath, context.applicationInfo.nativeLibraryDir,
+                    model == SpeechModel.SMALL,
+                )
                 if (handle == 0L) {
                     modelFile(context, model).delete() // a damaged file: fetch it again next time
                     throw FriendlyError("The caption model didn't load. Try again.")
@@ -384,7 +388,7 @@ object Speech {
             items += Word(Hinglish.romanize(text), s, max(e, s + 120))
         }
         // Keep the words in order and never overlapping.
-        val timed = snapToSpeech(items, speech.sortedBy { it.first }).groupBy { it.startMs }.toSortedMap().map { (start, group) ->
+        val timed = snapToSpeech(spreadBunched(items), speech.sortedBy { it.first }).groupBy { it.startMs }.toSortedMap().map { (start, group) ->
             Word(group.joinToString(" ") { it.text }, start, group.maxOf { it.endMs })
         }
         val out = ArrayList<Word>()
@@ -395,6 +399,39 @@ object Speech {
             out += Word(w.text, w.startMs, end)
         }
         return Result(dropLoops(out), lang)
+    }
+
+    /**
+     * In fast or noisy talk the word timer can put three or more words on the same instant, and they
+     * would flash past unread. Such words share the time up to the next word (at most [msPerLetter]
+     * a letter), longer words getting more of it.
+     */
+    fun spreadBunched(words: List<Word>, gapMs: Long = 60, msPerLetter: Long = 80): List<Word> {
+        val out = ArrayList<Word>(words.size)
+        var i = 0
+        while (i < words.size) {
+            var j = i
+            while (j + 1 < words.size && words[j + 1].startMs - words[j].startMs in 0 until gapMs) j++
+            if (j - i < 2) {
+                // Alone, or a pair: a pair is shown together, so nothing is missed.
+                for (n in i..j) out += words[n]
+            } else {
+                val first = words[i].startMs
+                val total = (i..j).sumOf { words[it].text.length + 1 }
+                val until = words.getOrNull(j + 1)?.startMs ?: (first + total * msPerLetter)
+                val span = min(until - first, total * msPerLetter).coerceAtLeast(0)
+                var done = 0
+                for (n in i..j) {
+                    val start = first + span * done / total
+                    done += words[n].text.length + 1
+                    val next = first + span * done / total
+                    val end = if (n == j) max(words[n].endMs, next) else next
+                    out += Word(words[n].text, start, max(end, start + 1))
+                }
+            }
+            i = j + 1
+        }
+        return out
     }
 
     /**

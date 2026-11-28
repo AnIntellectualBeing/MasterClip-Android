@@ -163,4 +163,22 @@ class SpeechTest {
         assertEquals("", r.language)
         assertTrue(r.words.isEmpty())
     }
+
+    @Test
+    fun bunchedWordsAreShownOneAfterAnother() {
+        val bunched = listOf(
+            Word("fuel", 3000, 3120), Word("to", 3001, 3121), Word("nahin", 3002, 3122), Word("ho", 4500, 4700),
+        )
+        val out = Speech.spreadBunched(bunched)
+        assertEquals(bunched.map { it.text }, out.map { it.text })
+        assertEquals(3000L, out[0].startMs)
+        assertTrue(out.zipWithNext().all { (a, b) -> b.startMs - a.startMs >= 200 && a.endMs <= b.startMs })
+        assertEquals(4500L, out[3].startMs)
+    }
+
+    @Test
+    fun wordsWithTheirOwnTimeAreLeftAlone() {
+        val words = listOf(Word("ek", 100, 300), Word("do", 400, 600))
+        assertEquals(words, Speech.spreadBunched(words))
+    }
 }

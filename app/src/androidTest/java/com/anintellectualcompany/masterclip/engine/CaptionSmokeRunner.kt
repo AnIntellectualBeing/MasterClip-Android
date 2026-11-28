@@ -62,7 +62,7 @@ class CaptionSmokeRunner : Instrumentation() {
                 val started = android.os.SystemClock.elapsedRealtime()
 
                 val speech = if (language == null) Speech.transcribe(app, uri, 0, seconds * 1000, engine, lang) else {
-                    val handle = WhisperLib.init(model ?: Speech.modelFile(app, engine.model).absolutePath, app.applicationInfo.nativeLibraryDir)
+                    val handle = WhisperLib.init(model ?: Speech.modelFile(app, engine.model).absolutePath, app.applicationInfo.nativeLibraryDir, engine.model == SpeechModel.SMALL)
                     check(handle != 0L)
                     try { Speech.parse(WhisperLib.run(handle, pcm, language!!, prompt, Device.whisperThreads(), engine.beam, "")?.toString(Charsets.UTF_8)) }
                     finally { WhisperLib.free(handle) }

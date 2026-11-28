@@ -1,3 +1,7 @@
+# 1.2.5 — Captions on time
+
+- **Captions now show when the words are said.** Word times come from matching each word to the sound (DTW). The old times could be 1 second or more off, often late.
+
 # 1.2.4 — Much better Hinglish, 3 minute clips
 
 - **A model trained for Hinglish.** Hindi and Hindi-English speech is now written straight in English letters by Whisper-Hindi2Hinglish-Swift (by Oriserve, Apache 2.0). On a Hindi gaming stream it gave readable sentences where the old 182 MiB model gave broken, looping text, and it is several times quicker. 57 MiB, downloaded once.

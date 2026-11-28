@@ -2,8 +2,9 @@ cmake_minimum_required(VERSION 3.22.1)
 project(masterclip_whisper C CXX)
 
 set(CMAKE_BUILD_TYPE Release)
-if (ANDROID_ABI STREQUAL "arm64-v8a")
-    # Several CPU builds (plain, dot-product, fp16, int8 ...): ggml picks the fastest one this phone can run.
+if (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64")
+    # Several CPU builds (plain, dot-product, fp16, int8 ... or SSE4.2, AVX2 ... on x86 Chromebooks
+    # and emulators): ggml picks the fastest one this device can run.
     set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
     set(GGML_BACKEND_DL ON CACHE BOOL "" FORCE)
     set(GGML_CPU_ALL_VARIANTS ON CACHE BOOL "" FORCE)

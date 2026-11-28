@@ -61,4 +61,73 @@ class SpeechTest {
         assertTrue(Speech.parse(null).words.isEmpty())
         assertTrue(Speech.parse("en\n").words.isEmpty())
     }
+
+    @Test fun aWordIsNotStretchedOverTheSilenceAfterIt() {
+        // whisper gave "phone" 11.4 s .. 18.6 s across a music break.
+        val w = Speech.parse("en\n11480\t18640\tphone,\n18640\t19160\tthe\n").words
+        assertEquals(11480L + 1500L, w.first().endMs)
+        assertEquals(18640L, w[1].startMs)
+    }
+
+    @Test fun repetitionLoopsAreCut() {
+        val raw = "hi\n" + (0 until 12).joinToString("") { "${it * 300}\t${it * 300 + 250}\tहै\n" }
+        assertEquals(3, Speech.parse(raw).words.size)
+        val phrase = (0 until 8).flatMap { listOf("thank", "you") }.mapIndexed { i, t -> Word(t, i * 300L, i * 300L + 250) }
+        assertEquals(listOf("thank", "you", "thank", "you", "thank", "you"), Speech.dropLoops(phrase).map { it.text })
+    }
+
+    @Test fun normalRepeatsStay() {
+        val words = listOf("no", "no", "no", "please", "go", "go").mapIndexed { i, t -> Word(t, i * 300L, i * 300L + 250) }
+        assertEquals(words, Speech.dropLoops(words))
+    }
+
+    @Test fun enginePicksForThePhone() {
+        val gb = 1_000_000_000L
+        assertEquals(SpeechModel.SMALL, Speech.engineFor(CaptionQuality.AUTO, 8 * gb, true, 4).model)
+        assertEquals(SpeechModel.BASE, Speech.engineFor(CaptionQuality.AUTO, 4 * gb, true, 4).model)
+        assertEquals(SpeechModel.BASE, Speech.engineFor(CaptionQuality.AUTO, 8 * gb, false, 8).model)
+        assertEquals(SpeechModel.BASE, Speech.engineFor(CaptionQuality.AUTO, 8 * gb, true, 2).model)
+        assertEquals(SpeechModel.BASE, Speech.engineFor(CaptionQuality.FAST, 12 * gb, true, 8).model)
+        assertEquals(1, Speech.engineFor(CaptionQuality.FAST, 12 * gb, true, 8).beam)
+        assertEquals(SpeechModel.SMALL, Speech.engineFor(CaptionQuality.ACCURATE, 3 * gb, false, 2).model)
+        assertEquals(5, Speech.engineFor(CaptionQuality.ACCURATE, 8 * gb, true, 4).beam)
+    }
+
+    @Test fun wordsAreKeptInsideTheSpeechTheVoiceDetectorHeard() {
+        // Real whisper base output on a clip with a 6 s music break (speech resumes at 18.51 s).
+        val raw = "en\n11180\t11400\tthis\n11400\t14490\tphone.\n14490\t18650\tThe\n18650\t18990\tfinal\n" +
+            "vad\t9140\t11820\nvad\t18510\t21040\n"
+        val w = Speech.parse(raw).words
+        assertEquals(listOf("this", "phone.", "The", "final"), w.map { it.text })
+        assertEquals(11820L + 150, w[1].endMs) // "phone." no longer stays up through the music
+        assertEquals(18510L, w[2].startMs)      // "The" no longer shows 4 s early
+        assertTrue(w.zipWithNext().all { (a, b) -> a.endMs <= b.startMs })
+    }
+
+    @Test fun withoutVoiceDetectorWordsAreUnchanged() {
+        val words = listOf(Word("a", 0, 300), Word("b", 5000, 5300))
+        assertEquals(words, Speech.snapToSpeech(words, emptyList()))
+    }
+
+    @Test fun hindiAlwaysGetsTheSmallModel() {
+        val gb = 1_000_000_000L
+        for (q in CaptionQuality.entries) {
+            assertEquals(SpeechModel.SMALL, Speech.engineFor(q, 3 * gb, false, 2, "hi").model)
+            assertEquals(SpeechModel.SMALL, Speech.engineFor(q, 12 * gb, true, 8, "hi").model)
+        }
+        assertEquals(SpeechModel.BASE, Speech.engineFor(CaptionQuality.AUTO, 4 * gb, true, 4, "en").model)
+        assertEquals(1, Speech.engineFor(CaptionQuality.AUTO, 4 * gb, true, 4, "hi").beam)
+    }
+
+    @Test fun headerWithConfidenceAndBrokenHindiLetters() {
+        val r = Speech.parse("hi\t0.95\n0\t400\tमुँँँँँँँ\n400\t800\tतागा�\n800\t1200\tभाई\n")
+        assertEquals("hi", r.language)
+        assertEquals(listOf("mun", "taga", "bhai"), r.words.map { it.text })
+    }
+
+    @Test fun noSpeechHeaderGivesNoWords() {
+        val r = Speech.parse("\t0\n")
+        assertEquals("", r.language)
+        assertTrue(r.words.isEmpty())
+    }
 }

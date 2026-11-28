@@ -17,6 +17,12 @@ enum class CaptionStyle(val label: String) {
 /** Where captions sit on the 9:16 frame. AUTO = the layout decides (below the cam split, etc.). */
 enum class CaptionPosition(val label: String) { AUTO("Auto"), TOP("Top"), MIDDLE("Middle"), BOTTOM("Bottom") }
 
+/**
+ * Speed against accuracy for captions made on the phone. AUTO looks at the phone (memory, fast CPU
+ * cores) and picks. Saved in settings by name: never rename.
+ */
+enum class CaptionQuality(val label: String) { AUTO("Auto"), FAST("Fast"), ACCURATE("Accurate") }
+
 /** What to do with a stream that is live right now. */
 enum class LiveMode(val label: String) {
     RECORD_NEXT("Record the next few minutes"),

@@ -68,6 +68,8 @@ object CaptionPainter {
         val space = { p.measureText(" ") }
         fun lineW() = words.sumOf { p.measureText(it).toDouble() }.toFloat() + space() * (words.size - 1)
         while (lineW() > maxW && size > 28f * k) { size -= 4f * k; p.textSize = size }
+        // Still too wide at the smallest size (one very long word): squeeze it rather than cut it off.
+        if (lineW() > maxW) p.textScaleX = maxW / lineW()
 
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)

@@ -15,6 +15,8 @@ class CaptionSmokeRunner : Instrumentation() {
     private var language: String? = null
     private var model: String? = null
     private var prompt = ""
+    private var quality = CaptionQuality.AUTO
+    private var seconds = 12L
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -24,6 +26,8 @@ class CaptionSmokeRunner : Instrumentation() {
         language = arguments?.getString("language")
         model = arguments?.getString("model")
         prompt = arguments?.getString("prompt") ?: ""
+        quality = arguments?.getString("quality")?.let { q -> CaptionQuality.entries.firstOrNull { it.name.equals(q, true) } } ?: CaptionQuality.AUTO
+        seconds = arguments?.getString("seconds")?.toLongOrNull() ?: 12L
         start()
     }
 
@@ -44,18 +48,27 @@ class CaptionSmokeRunner : Instrumentation() {
                     }
                 }
                 extractor.release()
-                val pcm = Pcm.decode(app, uri, 0, 12000)
+                val pcm = Pcm.decode(app, uri, 0, seconds * 1000)
                 result.putInt("samples", pcm.size)
                 result.putFloat("peak", pcm.maxOfOrNull { kotlin.math.abs(it) } ?: 0f)
                 check(pcm.size >= 16000) { "Decoder returned only ${pcm.size} samples" }
-                Speech.ensureModel(app) { }
                 Speech.newJob()
-                val speech = if (language == null) Speech.transcribe(app, uri, 0, 12000) else {
-                    val handle = WhisperLib.init(model ?: Speech.modelFile(app).absolutePath, app.applicationInfo.nativeLibraryDir)
+                val probe = SpeechModel.entries.firstOrNull { Speech.hasModel(app, it) } ?: SpeechModel.BASE.also { Speech.ensureModel(app, it) { } }
+                val lang = language ?: Speech.detectLanguage(app, uri, 0, seconds * 1000, probe)
+                result.putString("detected", lang ?: "none")
+                val engine = Speech.engineFor(app, quality, lang)
+                result.putString("engine", "${engine.model}/beam ${engine.beam}, ${Device.whisperThreads()} threads, ${Device.fastCores} fast cores")
+                Speech.ensureModel(app, engine.model) { }
+                val started = android.os.SystemClock.elapsedRealtime()
+
+                val speech = if (language == null) Speech.transcribe(app, uri, 0, seconds * 1000, engine, lang) else {
+                    val handle = WhisperLib.init(model ?: Speech.modelFile(app, engine.model).absolutePath, app.applicationInfo.nativeLibraryDir)
                     check(handle != 0L)
-                    try { Speech.parse(WhisperLib.run(handle, pcm, language!!, prompt, 6)?.toString(Charsets.UTF_8)) }
+                    try { Speech.parse(WhisperLib.run(handle, pcm, language!!, prompt, Device.whisperThreads(), engine.beam, "")?.toString(Charsets.UTF_8)) }
                     finally { WhisperLib.free(handle) }
                 }
+                result.putLong("speechMs", android.os.SystemClock.elapsedRealtime() - started)
+                result.putString("timings", speech.words.joinToString(" ") { "${it.text}@${it.startMs}" })
                 check(speech.words.size >= 5) { "Expected spoken words, got ${speech.words}" }
                 val transcript = speech.words.joinToString(" ") { it.text }
                 result.putString("language", speech.language)
@@ -65,7 +78,7 @@ class CaptionSmokeRunner : Instrumentation() {
                 }
                 val chunks = Captions.chunks(speech.words)
                 val output = File(app.getExternalFilesDir(null), "caption-smoke-output.mp4")
-                Renderer.render(app, uri, 0, 12000, LayoutPlan(LayoutMode.FIT_BLUR), chunks, output, { })
+                Renderer.render(app, uri, 0, seconds * 1000, LayoutPlan(LayoutMode.FIT_BLUR), chunks, output, { })
                 check(output.length() > 10000) { "Export was empty" }
                 result.putString("output", output.absolutePath)
                 result.putString("words", speech.words.joinToString(" ") { it.text })

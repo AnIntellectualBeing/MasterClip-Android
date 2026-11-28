@@ -123,6 +123,7 @@ class MainActivity : ComponentActivity() {
             rangeEnd = parseClock(choices.to),
             captionStyle = choices.captionStyle,
             captionPosition = choices.captionPosition,
+            captionQuality = choices.captionQuality,
             liveMinutes = choices.liveMinutes,
             liveMode = choices.liveMode,
             campaignId = choices.campaign?.id,

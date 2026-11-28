@@ -30,7 +30,7 @@ See [the handoff](docs/hinglish-handoff.txt) for the current implementation, rem
 - **Live streams.** Clip what already happened on a YouTube live, or record the next 5 to 30 minutes. Twitch lives are recorded with ad pieces skipped.
 - **Search.** Find YouTube and Twitch streams inside the app and see which are live now.
 - **Caption styles and templates.** Six caption looks, three positions, and template cards for the layout (face cam + gameplay, follow the face, full video + blur).
-- **Captions on every clip.** Speech to text runs on the phone (whisper.cpp), so live clips, videos from your phone and YouTube videos without subtitles get word-by-word captions too. The 182 MiB (190 MB) caption model downloads once, the first time you need it. YouTube's own subtitles are still used when they exist. Hindi is written in English letters.
+- **Captions on every clip.** Speech to text runs on the phone (whisper.cpp with a voice detector), so live clips, videos from your phone and YouTube videos without subtitles get word-by-word captions too. The caption model (57 MiB fast or 182 MiB accurate, picked for your phone or chosen under **Caption speed**) downloads once, the first time you need it. YouTube's own subtitles are still used when they exist. Hindi is written in English letters.
 - **Post from the phone.** Add your Zernio key under **Posting to Instagram and YouTube**, tap **Post** on a clip to post now or schedule it, or turn on **Auto-post every clip** with a gap between posts. Instagram allows up to 10 posts a day and YouTube up to 50 a day per account.
 
 ## How to use it

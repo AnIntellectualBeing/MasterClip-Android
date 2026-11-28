@@ -89,3 +89,20 @@ Source map
 - Captions.kt / ClipEngine.kt: subtitle selection, clip slicing and speech fallback.
 - SpeechTest.kt / EngineTest.kt: caption regression tests.
 - CaptionSmokeRunner.kt: on-device decoder, recognizer and renderer check.
+
+Update 1.2.3 (2026-11-28): caption timing and speed
+- Root cause of out-of-sync captions: whisper token timestamps without a voice detector spread
+  words over silence and music. On a 26 s fixture (4 s silence, speech, 6 s tone, speech) the
+  first word was placed at 0.0 s instead of 4.0 s and words drifted 2-4 s around the break.
+- Fix: Silero VAD (assets/ggml-silero-v6.2.0.bin, 885 KB) runs inside whisper_full. The JNI also
+  returns the VAD speech regions ("vad\tstartMs\tendMs"); Speech.snapToSpeech moves words that
+  start in a gap to the next speech and ends words at the end of their speech.
+- If the VAD hears nothing, recognition runs again without it (quiet talk under loud game audio).
+- Language: detected once per job in JNI; "ur", or hi+ur probability >= 0.15, becomes "hi".
+- Engines: AUTO = small-q5_1 beam 2 on 64-bit phones with >= 5.5 GB RAM and >= 4 fast cores,
+  else base-q5_1 greedy. FAST = base greedy. ACCURATE = small beam 5 (beam 2 under 5.5 GB).
+  Desktop measurement (Ryzen 5600X, 4 threads, 26 s): base greedy 2-3 s, small beam 5 8 s.
+- Threads = cores within 25% of the fastest core's max clock, 2..6.
+- Not yet verified on a phone or emulator (this machine has CPU virtualization disabled).
+  Run CaptionSmokeRunner with -e quality fast|accurate|auto -e seconds N; it reports engine,
+  speechMs and word@startMs timings.

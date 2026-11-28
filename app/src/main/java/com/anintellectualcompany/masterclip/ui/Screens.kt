@@ -61,6 +61,7 @@ data class Choices(
     val to: String = "",
     val captionStyle: CaptionStyle = CaptionStyle.POP,
     val captionPosition: CaptionPosition = CaptionPosition.AUTO,
+    val captionQuality: com.anintellectualcompany.masterclip.engine.CaptionQuality = com.anintellectualcompany.masterclip.engine.CaptionQuality.AUTO,
     val liveMinutes: Int = 10,
     val liveMode: LiveMode = LiveMode.RECORD_NEXT,
     /** Set when a search result says this stream is live right now. */
@@ -163,6 +164,18 @@ fun HomeScreen(
                     CaptionStylePicker(choices.captionStyle) { onChange(choices.copy(captionStyle = it)) }
                     Text("Caption position", color = Ink.text, fontWeight = FontWeight.SemiBold)
                     PositionChips(choices.captionPosition) { onChange(choices.copy(captionPosition = it)) }
+                    Text("Caption speed", color = Ink.text, fontWeight = FontWeight.SemiBold)
+                    Pills(com.anintellectualcompany.masterclip.engine.CaptionQuality.entries, choices.captionQuality, { it.label }) {
+                        onChange(choices.copy(captionQuality = it))
+                    }
+                    Text(
+                        when (choices.captionQuality) {
+                            com.anintellectualcompany.masterclip.engine.CaptionQuality.AUTO -> "Picks for your phone. Only used when the video has no subtitles."
+                            com.anintellectualcompany.masterclip.engine.CaptionQuality.FAST -> "About 3x quicker, 60 MB one-time download. Best for English."
+                            com.anintellectualcompany.masterclip.engine.CaptionQuality.ACCURATE -> "Slower, 190 MB one-time download. Best for Hindi, Hinglish and noisy videos."
+                        },
+                        color = Ink.muted, fontSize = 12.sp,
+                    )
                 }
             }
             TextButton(onClick = { showRange = !showRange }, modifier = Modifier.heightIn(min = 48.dp)) {

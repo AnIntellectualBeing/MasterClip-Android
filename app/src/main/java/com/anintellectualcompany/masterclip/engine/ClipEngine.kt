@@ -46,6 +46,8 @@ data class ClipRequest(
     val rangeEnd: Double? = null,
     val captionStyle: CaptionStyle = CaptionStyle.POP,
     val captionPosition: CaptionPosition = CaptionPosition.AUTO,
+    /** On-phone speech to text: faster or more accurate. */
+    val captionQuality: CaptionQuality = CaptionQuality.AUTO,
     /** Live streams: how many minutes to record / look back. */
     val liveMinutes: Int = 10,
     val liveMode: LiveMode = LiveMode.RECORD_NEXT,
@@ -107,6 +109,7 @@ object ClipEngine {
         val app = context.applicationContext
         val request = requestIn
         Speech.newJob()
+        downloadFailed = null
         _state.value = EngineState(phase = Phase.WORKING, step = "Getting ready", total = request.count)
         startedAt = SystemClock.elapsedRealtime()
         jobStart = startedAt
@@ -135,6 +138,7 @@ object ClipEngine {
                 fail("Something went wrong: ${e.message ?: e.javaClass.simpleName}. Please try again.")
             } finally {
                 lap("job end")
+                Speech.release()
                 File(app.filesDir, "work").deleteRecursively()
             }
         }
@@ -221,6 +225,7 @@ object ClipEngine {
         }
         lap("info read (${meta.extractor}, ${meta.duration.roundToInt()}s, live=${meta.isLive}, heatmap=${meta.heatmap.size})")
         _state.update { it.copy(title = meta.title) }
+        Speech.hintLanguage(meta.language)
         if (meta.isLive) {
             liveJob(context, req, meta, url, work)
             return
@@ -271,8 +276,9 @@ object ClipEngine {
             val plan = LayoutPlanner.plan(size.width, size.height, scan.faces, req.layout, scan.edges)
             lap("clip $n ready to render: ${size.width}x${size.height}, faces ${scan.faces.count { it.faces.isNotEmpty() }}/${scan.faces.size} -> ${plan.mode}, panel=${scan.edges != null}")
             val words = wordsJob.await()
-            val chunks = Captions.forClip(words, (m.start * 1000).toLong(),
-                (m.start * 1000).toLong() + (toMs - fromMs)) {
+            // Where the clip really starts in the video: m.start, unless the downloaded part began later.
+            val clipStartMs = ((part.realStart + from) * 1000).toLong()
+            val chunks = Captions.forClip(words, clipStartMs, clipStartMs + (toMs - fromMs)) {
                 speechChunks(context, req, partUri, fromMs, toMs, n)
             }
             Prepared(partUri, fromMs, toMs, plan, chunks, m.start, m.start + (to - from), part.file)
@@ -740,25 +746,57 @@ object ClipEngine {
     }
 
     private val modelLock = kotlinx.coroutines.sync.Mutex()
+    /** A model whose download already failed in this job: the other clips use what is on the phone. */
+    @Volatile private var downloadFailed: SpeechModel? = null
+
+    /**
+     * [wanted] ready on the phone: downloaded now if needed (with progress on screen). When that fails
+     * (offline, say), another model already on the phone; null when there is none.
+     */
+    private suspend fun modelReady(context: Context, wanted: SpeechModel): SpeechModel? {
+        if (!Speech.hasModel(context, wanted) && wanted != downloadFailed) modelLock.withLock {
+            if (!Speech.hasModel(context, wanted) && wanted != downloadFailed) {
+                val label = "Getting the caption model (one time, ${wanted.mb} MB)"
+                step("$label...")
+                var last = -1
+                try {
+                    Speech.ensureModel(context, wanted) { f ->
+                        val pct = (f * 100).toInt()
+                        if (pct != last) { last = pct; step("$label... $pct%") }
+                    }
+                } catch (e: FriendlyError) {
+                    downloadFailed = wanted
+                    Log.w(TAG, "model $wanted unavailable", e)
+                    if (Speech.usable(context, wanted) == null) throw e
+                }
+            }
+        }
+        return Speech.usable(context, wanted)
+    }
 
     /** Captions from the clip's own sound (on the phone), for videos with no YouTube subtitles. */
     private suspend fun speechChunks(context: Context, req: ClipRequest, uri: Uri, fromMs: Long, toMs: Long, n: Int): List<Chunk> {
         if (!req.captions) return emptyList()
         try {
-            if (!Speech.hasModel(context)) modelLock.withLock {
-                if (!Speech.hasModel(context)) {
-                    val label = "Getting the caption model (one time, ${Speech.MODEL_MB} MB)"
-                    step("$label...")
-                    var last = -1
-                    Speech.ensureModel(context) { f ->
-                        val pct = (f * 100).toInt()
-                        if (pct != last) { last = pct; step("$label... $pct%") }
-                    }
+            val t = SystemClock.elapsedRealtime()
+            // The language decides the model (the fast one only knows English well), so find it first:
+            // the video's own tag, an earlier clip, or one quick pass with whatever model is on the phone.
+            var lang = Speech.jobLanguage
+            if (lang == null) {
+                val probe = SpeechModel.entries.firstOrNull { Speech.hasModel(context, it) }
+                    ?: modelReady(context, Speech.engineFor(context, req.captionQuality, "en").model)
+                    ?: throw FriendlyError("Couldn't get the caption model.")
+                lang = Speech.detectLanguage(context, uri, fromMs, toMs, probe)
+                if (lang == null) {
+                    note("Clip $n: no speech found, so no captions.")
+                    return emptyList()
                 }
             }
-            val t = SystemClock.elapsedRealtime()
-            val r = Speech.transcribe(context, uri, fromMs, toMs)
-            lap("clip $n captions (whisper) ${SystemClock.elapsedRealtime() - t} ms for ${(toMs - fromMs) / 1000}s: ${r.words.size} words, lang=${r.language}")
+            var engine = Speech.engineFor(context, req.captionQuality, lang)
+            val model = modelReady(context, engine.model) ?: throw FriendlyError("Couldn't get the caption model.")
+            if (model != engine.model) engine = Speech.Engine(model, if (model == SpeechModel.BASE) 1 else 2)
+            val r = Speech.transcribe(context, uri, fromMs, toMs, engine, lang)
+            lap("clip $n captions (whisper ${engine.model}/${engine.beam}, $lang) ${SystemClock.elapsedRealtime() - t} ms for ${(toMs - fromMs) / 1000}s: ${r.words.size} words")
             if (r.words.isEmpty()) note("Clip $n: no speech found, so no captions.")
             return Captions.chunks(r.words)
         } catch (e: CancellationException) {

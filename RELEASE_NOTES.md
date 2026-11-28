@@ -1,3 +1,14 @@
+# 1.2.3 — Captions in sync, faster on every phone
+
+- **Captions stay on the words.** A voice detector (Silero, under 1 MB, inside the app) now finds the speech before recognition. Before, a clip that started with silence or had a music break showed words 2–4 seconds early and kept a word on screen through the break. Words are now kept inside the speech that was actually heard.
+- **Hindi is no longer written in Urdu script.** Whisper often labels Hindi speech as Urdu; Hindi/Urdu speech, and Hinglish that gets a real share of the Hindi vote, is now written as Hindi and turned into Roman Hinglish.
+- **Caption speed: Auto / Fast / Accurate** (under Captions). Auto picks the 57 MiB base model on most phones (about 3.5x faster) and the 182 MiB small model only on phones with 6 GB+ memory and 4+ fast cores. Accurate is best for Hindi and noisy videos.
+- **Faster on more phones.** Whisper threads now follow the phone's fast CPU cores instead of a fixed count. Flash attention is on. x86_64 builds (Chromebooks, emulators) now pick SSE/AVX2 code at run time. The model is freed after each job, so the phone has more memory between jobs.
+- **Fewer garbage captions.** Non-speech tokens are suppressed, a window that loops or makes no sense is decoded again, and leftover "hai hai hai hai…" loops are cut.
+- **Cleaner sound for recognition.** 44.1/48 kHz audio is low-pass filtered when resampled to 16 kHz, and float PCM decoders are supported.
+- **Safer model download.** Interrupted downloads resume, and the file is checked against its published SHA-256.
+- YouTube subtitle captions now line up with the real start of the downloaded part. Very long single words are squeezed to fit instead of running off the frame.
+
 # 1.2.2 — Hinglish captions
 
 - Hindi subtitle and speech text now uses the same local Hinglish spelling rules as the desktop app. English text and word timings are preserved.

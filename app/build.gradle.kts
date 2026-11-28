@@ -14,6 +14,12 @@ val keystoreProperties = Properties().apply {
 /** `gradlew :app:assembleRelease -PsmokeTest` — debug-signed, so it can be installed and launched. */
 val smokeTestingRelease = project.hasProperty("smokeTest")
 
+/**
+ * `gradlew :app:assembleRelease -PphoneTest` — a debug-signed release that installs next to the real
+ * app as "MasterClip Test" (its own package), so a phone can try a build without losing anything.
+ */
+val phoneTest = project.hasProperty("phoneTest")
+
 android {
     namespace = "com.anintellectualcompany.masterclip"
     compileSdk {
@@ -26,9 +32,14 @@ android {
         applicationId = "com.anintellectualcompany.masterclip"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26112702
-        versionName = "1.2.2"
+        versionCode = 26112801
+        versionName = "1.2.3"
         testInstrumentationRunner = "com.anintellectualcompany.masterclip.engine.CaptionSmokeRunner"
+        manifestPlaceholders["appLabel"] = if (phoneTest) "MasterClip Test" else "@string/app_name"
+        if (phoneTest) {
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+        }
         externalNativeBuild {
             cmake {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -59,7 +70,7 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
-                ?: if (smokeTestingRelease) signingConfigs.getByName("debug") else null
+                ?: if (smokeTestingRelease || phoneTest) signingConfigs.getByName("debug") else null
         }
     }
 

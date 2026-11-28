@@ -57,6 +57,12 @@ class SpeechTest {
         assertTrue(w.zipWithNext().all { (a, b) -> a.endMs <= b.startMs })
     }
 
+    @Test fun slowCoresAreNotCountedAsFast() {
+        assertEquals(2, Device.countFast(List(6) { 1_804_800L } + List(2) { 2_304_000L }, 8))
+        assertEquals(4, Device.countFast(listOf(3_200_000L, 2_800_000L, 2_800_000L, 2_800_000L) + List(4) { 2_000_000L }, 8))
+        assertEquals(4, Device.countFast(emptyList(), 8))
+    }
+
     @Test fun nullAndEmptyGiveNoWords() {
         assertTrue(Speech.parse(null).words.isEmpty())
         assertTrue(Speech.parse("en\n").words.isEmpty())
@@ -109,14 +115,41 @@ class SpeechTest {
         assertEquals(words, Speech.snapToSpeech(words, emptyList()))
     }
 
-    @Test fun hindiAlwaysGetsTheSmallModel() {
+    @Test fun hindiAlwaysGetsTheHinglishModel() {
         val gb = 1_000_000_000L
         for (q in CaptionQuality.entries) {
-            assertEquals(SpeechModel.SMALL, Speech.engineFor(q, 3 * gb, false, 2, "hi").model)
-            assertEquals(SpeechModel.SMALL, Speech.engineFor(q, 12 * gb, true, 8, "hi").model)
+            assertEquals(SpeechModel.HINGLISH, Speech.engineFor(q, 3 * gb, false, 2, "hi").model)
+            assertEquals(SpeechModel.HINGLISH, Speech.engineFor(q, 12 * gb, true, 8, "ur").model)
         }
         assertEquals(SpeechModel.BASE, Speech.engineFor(CaptionQuality.AUTO, 4 * gb, true, 4, "en").model)
-        assertEquals(1, Speech.engineFor(CaptionQuality.AUTO, 4 * gb, true, 4, "hi").beam)
+        assertEquals(SpeechModel.SMALL, Speech.engineFor(CaptionQuality.AUTO, 4 * gb, true, 4, "ta").model)
+        assertEquals(1, Speech.engineFor(CaptionQuality.FAST, 4 * gb, true, 4, "hi").beam)
+    }
+
+    @Test fun everydayHinglishSpellingsKeepCapitalsAndPunctuation() {
+        assertEquals("Yeh gaadi nahi, wahan woh wala!", Hinglish.tidy("Yah gaadi nahin, vahaan vah vaala!"))
+        assertEquals("Savah yahoo vahaanga", Hinglish.tidy("Savah yahoo vahaanga"))
+    }
+
+    @Test fun hindiVideosAreListenedToEvenWithSubtitles() {
+        assertTrue(Captions.listenFirst(CaptionLanguage.HINGLISH, "en", emptySet()))
+        assertTrue(Captions.listenFirst(CaptionLanguage.AUTO, "hi-IN", emptySet()))
+        assertTrue(Captions.listenFirst(CaptionLanguage.AUTO, "en", setOf("hi-orig", "en")))
+        assertTrue(!Captions.listenFirst(CaptionLanguage.AUTO, "en", setOf("en-orig", "hi")))
+        assertTrue(!Captions.listenFirst(CaptionLanguage.ENGLISH, "hi", setOf("hi-orig")))
+    }
+
+    @Test fun listeningWinsOverSubtitlesButSubtitlesAreTheFallback() = kotlinx.coroutines.runBlocking {
+        val subs = listOf(Word("subtitle", 0, 500))
+        val heard = Captions.chunks(listOf(Word("suna", 0, 500)))
+        assertEquals("suna", Captions.forClip(subs, 0, 1000, true) { heard }.single().words.single().text)
+        assertEquals("subtitle", Captions.forClip(subs, 0, 1000, true) { emptyList() }.single().words.single().text)
+        assertEquals("subtitle", Captions.forClip(subs, 0, 1000) { heard }.single().words.single().text)
+    }
+
+    @Test fun aStuckSubtitleWordIsCut() = kotlinx.coroutines.runBlocking {
+        val stuck = (0 until 30).map { Word("Oh!", it * 1000L, it * 1000L + 900) }
+        assertEquals(3, Captions.forClip(stuck, 0, 30_000) { emptyList() }.size)
     }
 
     @Test fun headerWithConfidenceAndBrokenHindiLetters() {

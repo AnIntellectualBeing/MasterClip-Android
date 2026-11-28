@@ -198,6 +198,24 @@ object Hinglish {
     private val devanagari = Regex("[\u0900-\u0963\u0966-\u097f]+")
     private data class UnitSound(val kind: Char, val latin: String, var vowel: String = "", var implicit: Boolean = false)
 
+    /** The Hinglish model spells a few everyday words the textbook way; these are how people type them. */
+    private val everyday = mapOf(
+        "nahin" to "nahi", "yah" to "yeh", "vah" to "woh", "yahaan" to "yahan", "vahaan" to "wahan",
+        "kahaan" to "kahan", "vahin" to "wahin", "vahi" to "wahi", "vaala" to "wala", "vaale" to "wale",
+        "vaali" to "wali", "baarah" to "barah",
+    )
+    private val latin = Regex("[A-Za-z]+")
+
+    /** Everyday spellings for the Hinglish model's words; capitals and punctuation stay. */
+    fun tidy(text: String): String = latin.replace(text) { m ->
+        val better = everyday[m.value.lowercase()] ?: return@replace m.value
+        when {
+            m.value.length > 1 && m.value.all { it.isUpperCase() } -> better.uppercase()
+            m.value.first().isUpperCase() -> better.replaceFirstChar { it.uppercase() }
+            else -> better
+        }
+    }
+
     fun romanize(text: String): String {
         if (text.none { it in '\u0900'..'\u097f' }) return text
         return devanagari.replace(Normalizer.normalize(text, Normalizer.Form.NFD)) { word(it.value) }

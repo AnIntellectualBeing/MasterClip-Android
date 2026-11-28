@@ -48,6 +48,7 @@ data class ClipRequest(
     val captionPosition: CaptionPosition = CaptionPosition.AUTO,
     /** On-phone speech to text: faster or more accurate. */
     val captionQuality: CaptionQuality = CaptionQuality.AUTO,
+    val captionLanguage: CaptionLanguage = CaptionLanguage.AUTO,
     /** Live streams: how many minutes to record / look back. */
     val liveMinutes: Int = 10,
     val liveMode: LiveMode = LiveMode.RECORD_NEXT,
@@ -108,7 +109,7 @@ object ClipEngine {
         if (job?.isActive == true) return
         val app = context.applicationContext
         val request = requestIn
-        Speech.newJob()
+        Speech.newJob(request.captionLanguage)
         downloadFailed = null
         _state.value = EngineState(phase = Phase.WORKING, step = "Getting ready", total = request.count)
         startedAt = SystemClock.elapsedRealtime()
@@ -235,6 +236,9 @@ object ClipEngine {
 
         val (rs, re) = range(req, meta.duration)
 
+        val listenFirst = Captions.listenFirst(req.captionLanguage, meta.language, meta.autoSubs)
+        if (listenFirst) Speech.hintLanguage("hi")
+
         // Captions download while we look for moments.
         val wordsJob: Deferred<List<Word>> = scope.async(Dispatchers.IO) {
             if (!req.captions) return@async emptyList()
@@ -278,7 +282,7 @@ object ClipEngine {
             val words = wordsJob.await()
             // Where the clip really starts in the video: m.start, unless the downloaded part began later.
             val clipStartMs = ((part.realStart + from) * 1000).toLong()
-            val chunks = Captions.forClip(words, clipStartMs, clipStartMs + (toMs - fromMs)) {
+            val chunks = Captions.forClip(words, clipStartMs, clipStartMs + (toMs - fromMs), listenFirst) {
                 speechChunks(context, req, partUri, fromMs, toMs, n)
             }
             Prepared(partUri, fromMs, toMs, plan, chunks, m.start, m.start + (to - from), part.file)
@@ -783,7 +787,7 @@ object ClipEngine {
             // the video's own tag, an earlier clip, or one quick pass with whatever model is on the phone.
             var lang = Speech.jobLanguage
             if (lang == null) {
-                val probe = SpeechModel.entries.firstOrNull { Speech.hasModel(context, it) }
+                val probe = Speech.probeModel(context)
                     ?: modelReady(context, Speech.engineFor(context, req.captionQuality, "en").model)
                     ?: throw FriendlyError("Couldn't get the caption model.")
                 lang = Speech.detectLanguage(context, uri, fromMs, toMs, probe)

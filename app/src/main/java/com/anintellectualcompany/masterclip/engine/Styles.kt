@@ -23,6 +23,12 @@ enum class CaptionPosition(val label: String) { AUTO("Auto"), TOP("Top"), MIDDLE
  */
 enum class CaptionQuality(val label: String) { AUTO("Auto"), FAST("Fast"), ACCURATE("Accurate") }
 
+/**
+ * What is spoken in the video. AUTO listens and decides. HINGLISH = Hindi, or Hindi mixed with English,
+ * captioned in English letters by a model trained for exactly that. Saved in settings by name: never rename.
+ */
+enum class CaptionLanguage(val label: String) { AUTO("Auto"), HINGLISH("Hinglish"), ENGLISH("English") }
+
 /** What to do with a stream that is live right now. */
 enum class LiveMode(val label: String) {
     RECORD_NEXT("Record the next few minutes"),

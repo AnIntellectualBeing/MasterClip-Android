@@ -14,11 +14,29 @@ data class Chunk(val words: List<Word>) {
 
 /** YouTube captions (json3 with word timings, or plain WebVTT) -> timed words -> short on-screen chunks. */
 object Captions {
-    /** Prefer subtitle words for this clip, otherwise listen to the clip's own sound. */
-    suspend fun forClip(words: List<Word>, fromMs: Long, toMs: Long, speech: suspend () -> List<Chunk>): List<Chunk> {
+    /**
+     * Prefer subtitle words for this clip, otherwise listen to the clip's own sound. With
+     * [listenFirst] it is the other way round: subtitles only when listening gives nothing.
+     */
+    suspend fun forClip(
+        words: List<Word>, fromMs: Long, toMs: Long, listenFirst: Boolean = false, speech: suspend () -> List<Chunk>,
+    ): List<Chunk> {
         val selected = slice(words, fromMs, toMs)
-        val result = if (selected.isEmpty()) speech() else chunks(selected)
-        return chunks(result.flatMap { it.words }.map { it.copy(text = Hinglish.romanize(it.text)) })
+        val heard = if (listenFirst || selected.isEmpty()) speech().flatMap { it.words } else emptyList()
+        val result = heard.ifEmpty { selected }
+        // Subtitles can get stuck on one word ("Oh! Oh! Oh! ...") for a whole clip.
+        return chunks(Speech.dropLoops(result.map { it.copy(text = Hinglish.romanize(it.text)) }))
+    }
+
+    /**
+     * Whether to caption by listening even though the video has subtitles. YouTube's Hindi subtitles
+     * are in Hindi letters and mangle the English words; the Hinglish model does much better.
+     */
+    fun listenFirst(chosen: CaptionLanguage, videoLanguage: String?, autoTracks: Set<String>): Boolean = when (chosen) {
+        CaptionLanguage.HINGLISH -> true
+        CaptionLanguage.ENGLISH -> false
+        CaptionLanguage.AUTO -> Speech.isHindi(videoLanguage?.lowercase()?.substringBefore('-')) ||
+            autoTracks.any { it.lowercase() == "hi-orig" || it.lowercase() == "ur-orig" }
     }
 
     private val noise = Regex("""^\[.*]$|^\(.*\)$""") // [Music], [Applause], (laughs)

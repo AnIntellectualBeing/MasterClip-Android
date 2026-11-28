@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
             captionStyle = choices.captionStyle,
             captionPosition = choices.captionPosition,
             captionQuality = choices.captionQuality,
+            captionLanguage = choices.captionLanguage,
             liveMinutes = choices.liveMinutes,
             liveMode = choices.liveMode,
             campaignId = choices.campaign?.id,

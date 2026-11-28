@@ -32,8 +32,8 @@ android {
         applicationId = "com.anintellectualcompany.masterclip"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26112801
-        versionName = "1.2.3"
+        versionCode = 26112802
+        versionName = "1.2.4"
         testInstrumentationRunner = "com.anintellectualcompany.masterclip.engine.CaptionSmokeRunner"
         manifestPlaceholders["appLabel"] = if (phoneTest) "MasterClip Test" else "@string/app_name"
         if (phoneTest) {

@@ -38,13 +38,23 @@ object WhisperLib {
 }
 
 /** A speech model the app can download once. Sizes and SHA-256 are Hugging Face's published ones. */
-enum class SpeechModel(val file: String, val bytes: Long, val sha256: String) {
+enum class SpeechModel(val file: String, val bytes: Long, val sha256: String, private val source: String? = null) {
     /** 57 MiB, about 3.5x faster than SMALL. Very good for English, weaker for Hindi. */
     BASE("ggml-base-q5_1.bin", 59_707_625L, "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898"),
     /** 182 MiB. Clearly better for Hindi / Hinglish and noisy sound. */
-    SMALL("ggml-small-q5_1.bin", 190_085_487L, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb");
+    SMALL("ggml-small-q5_1.bin", 190_085_487L, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"),
+    /**
+     * Hindi / Hinglish, written straight in English letters. 57 MiB and as quick as BASE. It is
+     * Oriserve's Whisper-Hindi2Hinglish-Swift (Apache 2.0), converted for whisper.cpp; the address is
+     * pinned to one revision. Whisper must be told "en", or it writes Hindi letters again.
+     * Listed last, so it is the last choice as a stand-in for the other two.
+     */
+    HINGLISH(
+        "ggml-hinglish-swift-q5_1.bin", 59_707_625L, "30ba7b988bb0f7b3e3abc4b8aca1a5028cf56060d2142233d240c10f3d5b070a",
+        "https://huggingface.co/rohitag13/whisper-hindi2hinglish-swift-GGUF/resolve/c630ccae346b7d84a809c9f758b72b2825d14aae",
+    );
 
-    val url get() = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$file"
+    val url get() = "${source ?: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main"}/$file"
     val mb get() = ((bytes + 999_999) / 1_000_000).toInt()
 }
 
@@ -60,16 +70,24 @@ object Device {
 
     /**
      * CPU cores fast enough to help. Phones mix a few big cores with slow "little" ones; whisper's threads
-     * wait for each other, so a thread on a little core slows everyone down. Cores within 25% of the
-     * fastest one count. Falls back to half the cores when the clock speeds can't be read.
+     * wait for each other, so a thread on a little core slows everyone down. Falls back to half the cores
+     * when the clock speeds can't be read.
      */
     val fastCores: Int by lazy {
         val n = Runtime.getRuntime().availableProcessors()
         val freqs = (0 until n).mapNotNull { i ->
             runCatching { File("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").readText().trim().toLong() }.getOrNull()
         }
-        val counted = if (freqs.size == n && freqs.max() > 0) freqs.count { it >= freqs.max() * 0.75 } else (n + 1) / 2
-        counted.coerceIn(1, n)
+        countFast(freqs, n)
+    }
+
+    /**
+     * Cores within 20% of the fastest one count. The line was 25% once: a Snapdragon 732G (2 x 2.3 GHz
+     * and 6 slow x 1.8 GHz, 78%) then ran 6 threads and took 36 s for a 30 s clip instead of 14 s.
+     */
+    fun countFast(freqs: List<Long>, n: Int): Int {
+        val counted = if (freqs.size == n && freqs.max() > 0) freqs.count { it >= freqs.max() * 0.8 } else (n + 1) / 2
+        return counted.coerceIn(1, n)
     }
 
     /** Threads for whisper: the fast cores (at least 2 when the phone has them), never more than 6. */
@@ -92,13 +110,20 @@ object Speech {
 
     /**
      * Pure, so it can be tested: [ram] in bytes, [language] as whisper names it (null = not known yet).
-     * The base model is only good for English: on real Hindi live streams it wrote invented English,
-     * Turkish or "nahi nahi nahi". Any other language gets the small model, even when FAST is picked.
+     * Hindi has its own small and quick model. The base model is only good for English, so any other
+     * language gets the small model, even when FAST is picked.
      */
     fun engineFor(quality: CaptionQuality, ram: Long, is64: Boolean, fastCores: Int, language: String? = null): Engine {
         val gb = ram / 1_000_000_000.0
         val strong = is64 && gb >= 5.5 && fastCores >= 4
         val english = language == null || language == "en"
+        if (isHindi(language)) {
+            val beam = when (quality) {
+                CaptionQuality.FAST, CaptionQuality.AUTO -> 1
+                CaptionQuality.ACCURATE -> if (gb >= 5.5) 5 else 3
+            }
+            return Engine(SpeechModel.HINGLISH, beam)
+        }
         return when (quality) {
             CaptionQuality.FAST -> if (english) Engine(SpeechModel.BASE, 1) else Engine(SpeechModel.SMALL, 1)
             CaptionQuality.ACCURATE -> Engine(SpeechModel.SMALL, if (english && gb >= 5.5) 5 else 2)
@@ -112,13 +137,21 @@ object Speech {
         }
     }
 
+    fun isHindi(language: String?) = language == "hi" || language == "ur"
+
     private val lock = Mutex()
     private var handle = 0L
     private var loaded: SpeechModel? = null
     @Volatile private var jobLang: String? = null
 
     /** Call at the start of every job: the next job may be in another language. */
-    fun newJob() { jobLang = null }
+    fun newJob(chosen: CaptionLanguage = CaptionLanguage.AUTO) {
+        jobLang = when (chosen) {
+            CaptionLanguage.AUTO -> null
+            CaptionLanguage.HINGLISH -> "hi"
+            CaptionLanguage.ENGLISH -> "en"
+        }
+    }
 
     /** The language found (or given) for this job, once it is known. */
     val jobLanguage: String? get() = jobLang
@@ -181,11 +214,16 @@ object Speech {
     fun modelFile(context: Context, model: SpeechModel) = File(modelsDir(context), model.file)
     fun hasModel(context: Context, model: SpeechModel) = modelFile(context, model).let { it.exists() && it.length() == model.bytes }
 
+    /** A model that can tell which language is spoken (the Hinglish one can't: it only writes English letters). */
+    fun probeModel(context: Context): SpeechModel? =
+        listOf(SpeechModel.BASE, SpeechModel.SMALL).firstOrNull { hasModel(context, it) }
+
     /** The model to use: the wanted one, or (offline, say) any other one already on the phone. */
     fun usable(context: Context, wanted: SpeechModel): SpeechModel? =
         if (hasModel(context, wanted)) wanted else SpeechModel.entries.firstOrNull { hasModel(context, it) }
 
     /** The voice detector (under 1 MB) ships inside the app; copied out once so whisper.cpp can open it. */
+    @Synchronized // two clips start their captions together: only one may copy the file
     private fun vadFile(context: Context): File? = runCatching {
         val f = File(modelsDir(context), VAD_FILE)
         if (!f.exists() || f.length() < 100_000) {
@@ -291,8 +329,12 @@ object Speech {
         val threads = Device.whisperThreads()
         val known = language ?: jobLang
         val t2 = android.os.SystemClock.elapsedRealtime()
-        fun once(h: Long, vadPath: String) =
-            parse(WhisperLib.run(h, pcm, known ?: "auto", "", threads, engine.beam, vadPath)?.toString(Charsets.UTF_8))
+        val hinglish = model == SpeechModel.HINGLISH
+        val spoken = if (hinglish) "en" else known ?: "auto"
+        fun once(h: Long, vadPath: String): Result {
+            val r = parse(WhisperLib.run(h, pcm, spoken, "", threads, engine.beam, vadPath)?.toString(Charsets.UTF_8))
+            return if (hinglish) Result(r.words.map { it.copy(text = Hinglish.tidy(it.text)) }, "hi") else r
+        }
         var res = withModel(context, model) { h -> once(h, vad?.absolutePath ?: "") }
         // The voice detector can miss quiet talk under loud game sound: then listen to everything.
         if (res.words.isEmpty() && vad != null) {

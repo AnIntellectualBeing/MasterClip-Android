@@ -24,6 +24,7 @@ object Settings {
             captionStyle = enumOf(p.getString("captionStyle", null), d.captionStyle),
             captionPosition = enumOf(p.getString("captionPosition", null), d.captionPosition),
             captionQuality = enumOf(p.getString("captionQuality", null), d.captionQuality),
+            captionLanguage = enumOf(p.getString("captionLanguage", null), d.captionLanguage),
             liveMinutes = p.getInt("liveMinutes", d.liveMinutes),
             liveMode = enumOf(p.getString("liveMode", null), d.liveMode),
         )
@@ -38,6 +39,7 @@ object Settings {
             .putString("captionStyle", c.captionStyle.name)
             .putString("captionPosition", c.captionPosition.name)
             .putString("captionQuality", c.captionQuality.name)
+            .putString("captionLanguage", c.captionLanguage.name)
             .putInt("liveMinutes", c.liveMinutes)
             .putString("liveMode", c.liveMode.name)
             .apply()

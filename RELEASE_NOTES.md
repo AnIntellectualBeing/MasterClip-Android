@@ -1,3 +1,13 @@
+# 1.2.4 — Much better Hinglish, 3 minute clips
+
+- **A model trained for Hinglish.** Hindi and Hindi-English speech is now written straight in English letters by Whisper-Hindi2Hinglish-Swift (by Oriserve, Apache 2.0). On a Hindi gaming stream it gave readable sentences where the old 182 MiB model gave broken, looping text, and it is several times quicker. 57 MiB, downloaded once.
+- **Spoken language: Auto / Hinglish / English** (under Captions). Pick Hinglish if Auto ever gets it wrong.
+- **Hindi videos are listened to** even when YouTube has subtitles for them. The subtitles are the backup.
+- **3 min** clip length.
+- **Captions up to 2.5x faster** on phones with 2 fast and 6 slow processor cores: the slow cores are no longer used (they held the fast ones back).
+- Fixed: when two clips started captions at the same moment, one could run without the voice detector.
+- A subtitle stuck on one word no longer stays on screen for the whole clip.
+
 # 1.2.3 — Captions in sync, faster on every phone
 
 - **Captions stay on the words.** A voice detector (Silero, under 1 MB, inside the app) now finds the speech before recognition. Before, a clip that started with silence or had a music break showed words 2–4 seconds early and kept a word on screen through the break. Words are now kept inside the speech that was actually heard.

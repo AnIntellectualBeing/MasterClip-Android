@@ -62,6 +62,7 @@ data class Choices(
     val captionStyle: CaptionStyle = CaptionStyle.POP,
     val captionPosition: CaptionPosition = CaptionPosition.AUTO,
     val captionQuality: com.anintellectualcompany.masterclip.engine.CaptionQuality = com.anintellectualcompany.masterclip.engine.CaptionQuality.AUTO,
+    val captionLanguage: com.anintellectualcompany.masterclip.engine.CaptionLanguage = com.anintellectualcompany.masterclip.engine.CaptionLanguage.AUTO,
     val liveMinutes: Int = 10,
     val liveMode: LiveMode = LiveMode.RECORD_NEXT,
     /** Set when a search result says this stream is live right now. */
@@ -141,7 +142,7 @@ fun HomeScreen(
             Text("How many", color = Ink.text, fontWeight = FontWeight.SemiBold)
             Pills(listOf(3, 5, 8, 10), choices.count, { "$it" }) { onChange(choices.copy(count = it)) }
             Text("How long", color = Ink.text, fontWeight = FontWeight.SemiBold)
-            Pills(listOf(30, 45, 60, 90), choices.length, { "${it}s" }) { onChange(choices.copy(length = it)) }
+            Pills(listOf(30, 45, 60, 90, 180), choices.length, { if (it == 180) "3 min" else "${it}s" }) { onChange(choices.copy(length = it)) }
             Text("Template", color = Ink.text, fontWeight = FontWeight.SemiBold)
             TemplatePicker(choices.layout) { onChange(choices.copy(layout = it)) }
             Row(
@@ -160,6 +161,18 @@ fun HomeScreen(
             }
             AnimatedVisibility(choices.captions) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Spoken language", color = Ink.text, fontWeight = FontWeight.SemiBold)
+                    Pills(com.anintellectualcompany.masterclip.engine.CaptionLanguage.entries, choices.captionLanguage, { it.label }) {
+                        onChange(choices.copy(captionLanguage = it))
+                    }
+                    Text(
+                        when (choices.captionLanguage) {
+                            com.anintellectualcompany.masterclip.engine.CaptionLanguage.AUTO -> "We listen and decide. Hindi comes out as Hinglish."
+                            com.anintellectualcompany.masterclip.engine.CaptionLanguage.HINGLISH -> "Hindi in English letters. 60 MB one-time download."
+                            com.anintellectualcompany.masterclip.engine.CaptionLanguage.ENGLISH -> "For videos spoken in English."
+                        },
+                        color = Ink.muted, fontSize = 12.sp,
+                    )
                     Text("Caption style", color = Ink.text, fontWeight = FontWeight.SemiBold)
                     CaptionStylePicker(choices.captionStyle) { onChange(choices.copy(captionStyle = it)) }
                     Text("Caption position", color = Ink.text, fontWeight = FontWeight.SemiBold)
@@ -170,9 +183,9 @@ fun HomeScreen(
                     }
                     Text(
                         when (choices.captionQuality) {
-                            com.anintellectualcompany.masterclip.engine.CaptionQuality.AUTO -> "Picks for your phone. Only used when the video has no subtitles."
-                            com.anintellectualcompany.masterclip.engine.CaptionQuality.FAST -> "About 3x quicker, 60 MB one-time download. Best for English."
-                            com.anintellectualcompany.masterclip.engine.CaptionQuality.ACCURATE -> "Slower, 190 MB one-time download. Best for Hindi, Hinglish and noisy videos."
+                            com.anintellectualcompany.masterclip.engine.CaptionQuality.AUTO -> "Picks for your phone. Hindi videos are always listened to; others use their subtitles when they have them."
+                            com.anintellectualcompany.masterclip.engine.CaptionQuality.FAST -> "Quickest."
+                            com.anintellectualcompany.masterclip.engine.CaptionQuality.ACCURATE -> "Slower, tries harder on noisy videos."
                         },
                         color = Ink.muted, fontSize = 12.sp,
                     )

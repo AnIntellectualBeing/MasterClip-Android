@@ -102,6 +102,51 @@ class CaptionsTest {
         assertTrue("a word never runs into the next line", w[3].endMs <= 4000)
     }
 
+    /** How YouTube sends styled manual captions (e.g. MrBeast): each line twice, zero-width padding, labels, untimed pieces. */
+    private fun styled(t: Int, d: Int, lines: List<String>, pen: Int): String {
+        val z = "\u200b"
+        val segs = mutableListOf("""{"utf8":"$z","pPenId":1}""", """{"utf8":"$z"}""")
+        lines.forEachIndexed { i, line ->
+            if (i > 0) segs += """{"utf8":"$z\n$z","pPenId":1}"""
+            segs += """{"utf8":"$z $z$line$z $z","pPenId":$pen}"""
+        }
+        return """{"tStartMs":$t,"dDurationMs":$d,"wpWinPosId":1,"segs":[${segs.joinToString(",")}]}"""
+    }
+
+    @Test fun styledManualCaptionsKeepReadingOrderWithoutDoublesOrTags() {
+        val events = listOf(3, 4).flatMap { pen ->
+            listOf(
+                styled(133, 1800, listOf("- [Mr. Beast] I've", "recreated every single set"), pen),
+                styled(3767, 3600, listOf("and whichever one of these 456", "people survives the longest,"), pen),
+                styled(9467, 1400, listOf("(contestants cheering)"), pen),
+            )
+        }
+        val w = Captions.parseJson3("""{"events":[${events.joinToString(",")}]}""")
+        assertEquals("I've recreated every single set and whichever one of these 456 people survives the longest,",
+            w.joinToString(" ") { it.text })
+        assertEquals(w.map { it.startMs }.sorted(), w.map { it.startMs })
+        assertEquals(3767L, w[5].startMs)
+    }
+
+    @Test fun handMadeCaptionsTakeWordTimesFromTheSpeechTrack() {
+        // A hand-made line spread evenly over 3.6 s, and the speech track's real word times.
+        val manual = "and whichever one of these 456 people survives the longest".split(" ")
+            .mapIndexed { k, w -> Word(w, 3767L + 400L * k, 3767L + 400L * k + 400) }
+        val heard = listOf("and" to 3820, "whichever" to 3860, "one" to 4140, "of" to 4400, "these" to 4440,
+            "four" to 4580, "people" to 5840, "survives" to 6180, "the" to 6560, "longest" to 6860)
+            .map { (w, t) -> Word(w, t.toLong(), t + 250L) }
+        val out = Captions.retime(manual, heard)
+        assertEquals(manual.map { it.text }, out.map { it.text })
+        assertEquals(6860L, out.last().startMs)   // was 7367: half a second late
+        assertEquals(5840L, out[6].startMs)       // "people"
+        assertTrue(out[5].startMs in 4440L..5840L) // "456" (heard as "four") sits between its neighbours
+        assertEquals(out.map { it.startMs }.sorted(), out.map { it.startMs })
+        // a different language: nothing matches, the line times stay
+        assertEquals(manual, Captions.retime(manual, listOf(Word("hola", 3800, 4000))))
+        assertEquals("en-orig", Captions.timingTrack("en-US", "en", setOf("en"), setOf("en-orig", "en", "hi")))
+        assertNull(Captions.timingTrack("en", "en-orig", setOf("en"), setOf("en-orig")))
+    }
+
     @Test fun chunksAreShortAndBreakOnPauses() {
         val c = Captions.chunks(Captions.parseJson3(json3))
         assertEquals(listOf("this is really", "crazy", "bro what"), c.map { ch -> ch.words.joinToString(" ") { it.text } })
@@ -173,14 +218,37 @@ class LayoutTest {
         assertEquals(LayoutMode.FIT_BLUR, LayoutPlanner.plan(1920, 1080, s, LayoutChoice.AUTO).mode)
     }
 
+    @Test fun aPodcastThatCutsToItsWideShotOnceStillFollowsTheSpeaker() {
+        val one = listOf(Box(0.45f, 0.25f, 0.12f, 0.22f))
+        val both = listOf(Box(0.10f, 0.3f, 0.10f, 0.2f), Box(0.80f, 0.3f, 0.10f, 0.2f))
+        val s = listOf(one, one, one, both, one, one, one, one).mapIndexed { i, f -> FaceSample(i * 1_000_000L, f) }
+        assertEquals(LayoutMode.FILL, LayoutPlanner.plan(1920, 1080, s, LayoutChoice.AUTO).mode)
+    }
+
     @Test fun verticalSourceJustFills() {
         assertEquals(LayoutMode.FILL, LayoutPlanner.plan(1080, 1920, samples(null), LayoutChoice.FACECAM).mode)
     }
 
+    @Test fun faceCamTemplateOnATalkingHeadDoesNotShowTheFaceTwice() {
+        // A news guest filling the middle of the picture: no corner cam to put on top.
+        val guest = Box(0.40f, 0.15f, 0.22f, 0.40f)
+        assertEquals(LayoutMode.FILL, LayoutPlanner.plan(1280, 720, samples(guest, guest, guest), LayoutChoice.FACECAM).mode)
+        // A small face in the middle too (a speaker at a desk): the band below would show him again.
+        val speaker = Box(0.30f, 0.20f, 0.10f, 0.18f)
+        assertEquals(LayoutMode.FILL, LayoutPlanner.plan(1280, 720, samples(speaker, speaker, speaker), LayoutChoice.FACECAM).mode)
+        // Faces that move around (IRL footage, people in a crowd) are not a cam either.
+        val moving = samples(Box(0.80f, 0.05f, 0.06f, 0.1f), Box(0.05f, 0.6f, 0.06f, 0.1f), Box(0.85f, 0.7f, 0.06f, 0.1f), Box(0.10f, 0.1f, 0.06f, 0.1f))
+        assertEquals(LayoutMode.FILL, LayoutPlanner.plan(1920, 1080, moving, LayoutChoice.FACECAM).mode)
+        // A big cam in the corner is still a face cam.
+        val corner = Box(0.02f, 0.05f, 0.20f, 0.35f)
+        assertEquals(LayoutMode.STACK, LayoutPlanner.plan(1280, 720, samples(corner, corner, corner), LayoutChoice.FACECAM).mode)
+    }
+
     @Test fun choicesAreObeyed() {
         val face = Box(0.45f, 0.3f, 0.12f, 0.2f)
+        val cam = Box(0.80f, 0.05f, 0.12f, 0.2f) // corner streamer cam
         assertEquals(LayoutMode.FIT_BLUR, LayoutPlanner.plan(1920, 1080, samples(face, face), LayoutChoice.FULL).mode)
-        assertEquals(LayoutMode.STACK, LayoutPlanner.plan(1920, 1080, samples(face, face), LayoutChoice.FACECAM).mode)
+        assertEquals(LayoutMode.STACK, LayoutPlanner.plan(1920, 1080, samples(cam, cam), LayoutChoice.FACECAM).mode)
         assertEquals(LayoutMode.FILL, LayoutPlanner.plan(1920, 1080, samples(face, face), LayoutChoice.FOLLOW).mode)
     }
 }
@@ -211,6 +279,9 @@ class TextTest {
         assertTrue(Ytdl.explain("ERROR: [youtube] x: Private video").contains("private"))
         assertTrue(Ytdl.explain("ERROR: Unsupported URL: https://x.com").contains("isn't a video"))
         assertTrue(Ytdl.explain("ERROR: [youtube] x: Unable to download API page: [Errno 7] No address associated with hostname").contains("internet"))
+        assertTrue(Ytdl.explain("ERROR: [youtube] xxxxxxxxxx1: This video is unavailable").contains("deleted or private"))
+        assertTrue(Ytdl.explain("ERROR: [youtube] abc: The uploader has not made this video available in your country").contains("blocked in your country"))
+        assertEquals("Couldn't open this video. Something odd happened", Ytdl.explain("ERROR: [youtube] abc-12_x: Something odd happened"))
     }
 
     @Test fun metaParsing() {

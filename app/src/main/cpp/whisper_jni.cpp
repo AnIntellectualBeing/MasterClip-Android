@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -22,6 +23,10 @@ static std::string jstr(JNIEnv *env, jstring s) {
 }
 
 static const int RATE = 16000;
+
+/** Set by Stop: running recognitions end at their next step instead of finishing their piece (up to 30 s). */
+static std::atomic<bool> gAbort{false};
+static bool abortCb(void *) { return gAbort.load(); }
 
 /** A stretch of speech, in ms of the clip. */
 struct Region { int64_t a, b; };
@@ -186,6 +191,11 @@ Java_com_anintellectualcompany_masterclip_engine_WhisperLib_init(JNIEnv *env, jo
 }
 
 JNIEXPORT void JNICALL
+Java_com_anintellectualcompany_masterclip_engine_WhisperLib_abort(JNIEnv *, jobject, jboolean on) {
+    gAbort.store(on == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
 Java_com_anintellectualcompany_masterclip_engine_WhisperLib_free(JNIEnv *, jobject, jlong h) {
     if (h) whisper_free(reinterpret_cast<whisper_context *>(h));
 }
@@ -268,12 +278,15 @@ Java_com_anintellectualcompany_masterclip_engine_WhisperLib_run(JNIEnv *env, job
     wp.logprob_thold = -1.0f;
     wp.no_speech_thold = 0.6f;
     if (!initial.empty()) wp.initial_prompt = initial.c_str();
+    wp.abort_callback = abortCb;
+    wp.abort_callback_user_data = nullptr;
 
     std::vector<Region> pieces = vadOk ? windows(regions, totalMs) : std::vector<Region>{{0, totalMs}};
     __android_log_print(ANDROID_LOG_INFO, TAG, "transcribe language=%s beam=%d threads=%d samples=%d speech=%d pieces=%d",
                         wp.language, (int) beam, (int) threads, n, (int) regions.size(), (int) pieces.size());
     std::vector<TimedWord> words;
     for (auto &p : pieces) {
+        if (gAbort.load()) return nullptr;
         if (!decode(ctx, wp, samples, p.a, p.b, words)) {
             __android_log_print(ANDROID_LOG_WARN, TAG, "whisper_full failed");
             return nullptr;

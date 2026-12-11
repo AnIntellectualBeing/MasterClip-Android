@@ -69,6 +69,7 @@ data class LayoutPlan(
 object LayoutPlanner {
     private const val OUT_ASPECT = LayoutPlan.OUT_W.toFloat() / LayoutPlan.OUT_H // 0.5625
     const val STACK_SPLIT = 0.40f
+    private val BOTTOM_ASPECT = LayoutPlan.OUT_W / (LayoutPlan.OUT_H * (1 - STACK_SPLIT))
 
     /**
      * Picks the layout. The owner's rule: a face-cam layout must always keep the face in view;
@@ -92,12 +93,23 @@ object LayoutPlanner {
         val offCenter = abs(face.cx - 0.5f) > 0.18f || abs(face.cy - 0.5f) > 0.22f
         // Several people on screen is a podcast/vlog shot, not a streamer cam.
         val multi = withFace.count { spread(it.faces) > 0f } * 2 >= withFace.size
-        val wantStack = choice == LayoutChoice.FACECAM || (choice == LayoutChoice.AUTO && small && offCenter && !multi)
+        // "Face cam + gameplay" on a video whose face sits in the middle (news, podcast, vlog): there is no
+        // separate cam, and the band below would show the same face again. Follow the face instead.
+        // Streamer cams sit off to the side, outside the middle part the lower band shows.
+        val band = centerCrop(srcW, srcH, BOTTOM_ASPECT)
+        val camIsTheVideo = face.x >= band.x && face.x + face.w <= band.x + band.w
+        // A face cam holds still. Faces that wander (IRL footage, a crowd, a chat box's pictures) are not one:
+        // stacking them put the stream's chat and counters in the cam band.
+        val near = mainFaces.count { abs(it.faces.first().cx - face.cx) < 0.06f && abs(it.faces.first().cy - face.cy) < 0.08f }
+        val steady = near * 4 >= mainFaces.size * 3 && withFace.size * 2 >= samples.size
+        val wantStack = !camIsTheVideo && steady && (choice == LayoutChoice.FACECAM || (choice == LayoutChoice.AUTO && small && offCenter && !multi))
         if (wantStack) return stack(srcW, srcH, face, edges)
 
         // Follow the face. Two people too far apart for one crop -> show everything instead.
         val cropW = (srcH * OUT_ASPECT) / srcW
-        if (choice == LayoutChoice.AUTO && withFace.any { spread(it.faces) > cropW * 0.95f }) {
+        // Only when that is a real part of the clip: a podcast that cuts to its wide shot once in a while
+        // still reads best following the speaker (one wide frame used to put the whole clip small with blur).
+        if (choice == LayoutChoice.AUTO && withFace.count { spread(it.faces) > cropW * 0.95f } * 3 >= withFace.size) {
             return LayoutPlan(LayoutMode.FIT_BLUR)
         }
         return follow(srcW, srcH, withFace, cropW)

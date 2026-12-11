@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
@@ -49,31 +50,65 @@ object Dash {
 
     // ------------------------------------------------------------ choosing tracks (pure)
 
-    /** H.264 mp4 video over plain https, the tallest up to [maxHeight]. */
-    fun pickVideo(formats: JSONArray, maxHeight: Int = 1080): Track? {
+    /** H.264 mp4 video over plain https, the sharpest whose short side is at most [maxSide]
+     * (so a 1080x1920 Short counts as 1080p, not as too big). */
+    fun pickVideo(formats: JSONArray, maxSide: Int = 1080): Track? {
         var best: Track? = null
+        var bestSide = 0
         for (i in 0 until formats.length()) {
             val f = formats.optJSONObject(i) ?: continue
             val h = f.optInt("height", 0)
+            val side = shortSide(f)
             if (f.optString("protocol") != "https" || f.optString("ext") != "mp4") continue
-            if (!f.optString("vcodec", "none").startsWith("avc1") || h <= 0 || h > maxHeight) continue
+            if (!f.optString("vcodec", "none").startsWith("avc1") || side <= 0 || side > maxSide) continue
             if (f.optString("url").isBlank()) continue
-            if (best == null || h > best.height) best = Track(f.optString("url"), f.optDouble("tbr", 0.0), h)
+            if (best == null || side > bestSide) { best = Track(f.optString("url"), f.optDouble("tbr", 0.0), h); bestSide = side }
         }
         return best
     }
 
-    /** AAC m4a over plain https. [small] = the lightest (to find loud moments); else the best one up to 200 kbit/s. */
+    /** The smaller of width and height: what "1080p" means for both wide and tall videos. */
+    fun shortSide(f: JSONObject): Int {
+        val h = f.optInt("height", 0)
+        val w = f.optInt("width", 0)
+        return if (w > 0 && h > 0) minOf(w, h) else h
+    }
+
+    /**
+     * How much a sound track is the video's own voice. Big videos carry YouTube's auto-dubbed tracks
+     * (Hindi, Spanish, Vietnamese…) next to the original; picking by bit rate alone grabbed a dub.
+     * yt-dlp marks the original "original (default)" with language_preference 10, dubs with -1.
+     */
+    fun languageRank(f: JSONObject): Int {
+        val note = f.optString("format_note", "").lowercase()
+        if ("original" in note || "default" in note) return 1000
+        if ("dubbed" in note) return -1000
+        val pref = f.opt("language_preference")
+        return if (pref is Number) pref.toInt() else 0
+    }
+
+    /** AAC m4a over plain https, in the video's original language. [small] = the lightest (to find loud
+     * moments); else the best one up to 200 kbit/s. Plain tracks beat "DRC" (squashed loudness) copies. */
     fun pickAudio(formats: JSONArray, small: Boolean): Track? {
-        var best: Track? = null
+        val usable = ArrayList<JSONObject>()
         for (i in 0 until formats.length()) {
             val f = formats.optJSONObject(i) ?: continue
             if (f.optString("protocol") != "https" || f.optString("ext") != "m4a") continue
             if (!f.optString("acodec", "none").startsWith("mp4a") || f.optString("url").isBlank()) continue
-            val kbps = f.optDouble("abr", f.optDouble("tbr", 0.0))
+            usable += f
+        }
+        if (usable.isEmpty()) return null
+        val topRank = usable.maxOf { languageRank(it) }
+        var best: Track? = null
+        var bestDrc = true
+        for (f in usable) {
+            if (languageRank(f) != topRank) continue
+            val kbps = f.optDouble("abr", f.optDouble("tbr", 0.0)).takeIf { !it.isNaN() } ?: 0.0
             if (!small && kbps > 200) continue
-            val better = best == null || (if (small) kbps < best.kbps else kbps > best.kbps)
-            if (better) best = Track(f.optString("url"), kbps, 0)
+            val drc = "drc" in f.optString("format_id", "").lowercase()
+            val better = best == null || (bestDrc && !drc) ||
+                (drc == bestDrc && (if (small) kbps < best.kbps else kbps > best.kbps))
+            if (better) { best = Track(f.optString("url"), kbps, 0); bestDrc = drc }
         }
         return best
     }

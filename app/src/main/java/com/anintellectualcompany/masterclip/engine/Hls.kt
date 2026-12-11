@@ -94,6 +94,23 @@ object Hls {
     fun load(url: String): List<Seg> = parse(text(url), url)
 
     /**
+     * YouTube's live sound pieces are "packed audio": an ID3 tag (the piece's timestamp), then AAC frames.
+     * Glued together, the tags sit between frames; Android's AAC reader then saw half the frames and the
+     * phone's decoder rejected all of them ("Invalid AAC stream"): no captions, and clips silent on phones.
+     * So each piece loses its tag(s) before joining, which leaves one clean AAC stream.
+     */
+    fun stripId3(b: ByteArray): ByteArray {
+        var p = 0
+        while (b.size >= p + 10 && b[p] == 'I'.code.toByte() && b[p + 1] == 'D'.code.toByte() && b[p + 2] == '3'.code.toByte()) {
+            fun s(i: Int) = b[p + i].toInt() and 0x7f
+            val size = (s(6) shl 21) or (s(7) shl 14) or (s(8) shl 7) or s(9)
+            val footer = if (b[p + 5].toInt() and 0x10 != 0) 10 else 0
+            p += 10 + size + footer
+        }
+        return if (p == 0) b else b.copyOfRange(p.coerceAtMost(b.size), b.size)
+    }
+
+    /**
      * Downloads the last [seconds] of a live stream: picture from [videoUrl], sound from [audioUrl] (both
      * HLS playlists), into [videoOut] (.ts) and [audioOut] (.aac). Pieces are matched by number, so
      * picture and sound start together. Returns the seconds actually covered.
@@ -106,21 +123,21 @@ object Hls {
         val aBySeq = a.associateBy { it.seq }
         val ap = vp.mapNotNull { aBySeq[it.seq] }
         if (ap.size < vp.size) throw FriendlyError("The live stream's picture and sound don't line up.")
-        suspend fun get(pieces: List<Seg>, out: File) = coroutineScope {
+        suspend fun get(pieces: List<Seg>, out: File, clean: (ByteArray) -> ByteArray) = coroutineScope {
             out.delete()
             val sem = Semaphore(4)
             out.outputStream().buffered().use { os ->
                 // In small batches, so the phone never holds more than a few pieces in memory.
                 for (batch in pieces.chunked(8)) {
                     val jobs = batch.map { p -> async { sem.withPermit { coroutineContext.ensureActive(); bytes(p.url) } } }
-                    for (j in jobs) os.write(j.await())
+                    for (j in jobs) os.write(clean(j.await()))
                 }
             }
         }
         val t = System.currentTimeMillis()
         coroutineScope {
-            val x = async { get(vp, videoOut) }
-            val y = async { get(ap, audioOut) }
+            val x = async { get(vp, videoOut) { it } }
+            val y = async { get(ap, audioOut, ::stripId3) }
             x.await(); y.await()
         }
         Log.i(TAG, "hls fetched ${vp.size} pieces in ${System.currentTimeMillis() - t} ms (${(videoOut.length() + audioOut.length()) / 1024} KB)")

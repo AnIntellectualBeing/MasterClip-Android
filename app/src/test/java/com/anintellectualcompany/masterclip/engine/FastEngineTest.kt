@@ -165,6 +165,41 @@ class FastEngineTest {
         assertNull(Dash.pickVideo(JSONArray().put(f("303", "webm", "vp9", "none", 1080, 0.0))))
     }
 
+    @Test fun tallVideosGetTheirFullQualityNotA480pCopy() {
+        // A YouTube Short: 1080x1920 is "1080p". A height<=1080 rule dropped it to 480x854.
+        fun v(id: String, w: Int, h: Int) = JSONObject().put("format_id", id).put("ext", "mp4").put("vcodec", "avc1.640028")
+            .put("acodec", "none").put("width", w).put("height", h).put("tbr", 1000.0).put("protocol", "https").put("url", "https://x/$id")
+        val short = JSONArray().put(v("135", 480, 854)).put(v("136", 720, 1280)).put(v("137", 1080, 1920))
+        assertEquals("https://x/137", Dash.pickVideo(short)!!.url)
+        // Wide videos still stop at 1080p, and 4K is skipped.
+        val wide = JSONArray().put(v("137", 1920, 1080)).put(v("264", 2560, 1440)).put(v("136", 1280, 720))
+        assertEquals("https://x/137", Dash.pickVideo(wide)!!.url)
+        // No width given: the height decides, as before.
+        assertEquals(1080, Dash.shortSide(JSONObject().put("height", 1080)))
+    }
+
+    @Test fun audioPickingKeepsTheOriginalLanguageNotADub() {
+        // As YouTube lists a big dubbed video: 24 dubs and the original, almost the same bit rate.
+        fun a(id: String, lang: String, pref: Int, abr: Double, note: String) = JSONObject()
+            .put("format_id", id).put("ext", "m4a").put("vcodec", "none").put("acodec", "mp4a.40.5").put("abr", abr)
+            .put("protocol", "https").put("url", "https://x/$id").put("language", lang).put("language_preference", pref)
+            .put("format_note", note)
+        val formats = JSONArray()
+            .put(a("139-0", "vi", -1, 48.787, "Vietnamese, low"))
+            .put(a("139-21", "hi", -1, 48.788, "Hindi, low"))
+            .put(a("139-23", "en-US", 10, 48.788, "English (US) original (default), low"))
+            .put(a("140-0", "vi", -1, 129.6, "Vietnamese, medium"))
+            .put(a("140-23-drc", "en-US", 10, 129.5, "English (US) original (default), medium, DRC"))
+            .put(a("140-23", "en-US", 10, 129.4, "English (US) original (default), medium"))
+            .put(a("140-21", "hi", -1, 129.9, "Hindi, medium"))
+        assertEquals("https://x/139-23", Dash.pickAudio(formats, small = true)!!.url)
+        assertEquals("https://x/140-23", Dash.pickAudio(formats, small = false)!!.url)
+        // Videos without language details still work.
+        val plain = JSONArray().put(JSONObject().put("format_id", "140").put("ext", "m4a").put("acodec", "mp4a.40.2")
+            .put("abr", 129.5).put("protocol", "https").put("url", "https://x/140"))
+        assertEquals("https://x/140", Dash.pickAudio(plain, small = false)!!.url)
+    }
+
     // ---- face-cam panel edges
 
     /** A 320x180 frame: gameplay noise everywhere, plus a still cam panel (x 200..300, y 20..76) with a border. */

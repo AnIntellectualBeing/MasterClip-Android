@@ -21,7 +21,8 @@ import kotlin.coroutines.coroutineContext
 
 /** Playlist reading for Twitch live streams: which pieces are the stream and which are stitched-in ads. Pure, unit tested. */
 object TwitchPlaylist {
-    class Piece(val seq: Long, val url: String, val dur: Double, val ad: Boolean)
+    /** [map] = the piece's init segment (#EXT-X-MAP) when the stream sends fMP4 pieces, which need it to be read. */
+    class Piece(val seq: Long, val url: String, val dur: Double, val ad: Boolean, val map: String? = null)
 
     private val attr = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
 
@@ -56,6 +57,7 @@ object TwitchPlaylist {
         var dur = -1.0
         var title = ""
         var pdt: Long? = null
+        var map: String? = null
         val out = ArrayList<Piece>()
         for (raw in playlist.lineSequence()) {
             val line = raw.trim()
@@ -75,6 +77,7 @@ object TwitchPlaylist {
                     }
                 }
                 line.startsWith("#EXT-X-PROGRAM-DATE-TIME:") -> pdt = parseDate(line.substringAfter(':').trim())
+                line.startsWith("#EXT-X-MAP:") -> map = attrs(line)["URI"]?.let { if (it.startsWith("http")) it else URL(URL(baseUrl), it).toString() }
                 line.startsWith("#EXTINF:") -> {
                     val body = line.substringAfter(':')
                     dur = body.substringBefore(',').trim().toDoubleOrNull() ?: -1.0
@@ -85,7 +88,7 @@ object TwitchPlaylist {
                     val p = pdt
                     val inRange = p != null && ranges.any { p >= it.first && p < it.second }
                     val ad = (title.isNotEmpty() && title != "live") || inRange || openEnded
-                    out += Piece(seq++, url, dur, ad)
+                    out += Piece(seq++, url, dur, ad, map)
                     if (p != null) pdt = p + (dur * 1000).toLong()
                     dur = -1.0
                     title = ""
@@ -200,6 +203,9 @@ object TwitchRec {
         var last = -1L
         var failures = 0
         var wrote = 0
+        // Twitch now sends many streams as fMP4 pieces: they can only be read after their init segment, which
+        // goes first in the file, once. Without it the recording had "no picture" and was made a second time.
+        var initWritten = false
         out.outputStream().buffered().use { os ->
             while (status.liveSec < seconds && System.currentTimeMillis() < deadline) {
                 coroutineContext.ensureActive()
@@ -214,6 +220,7 @@ object TwitchRec {
                         coroutineContext.ensureActive()
                         last = p.seq
                         if (p.ad) { adNow = true; status.adSkipped++; continue }
+                        if (!initWritten && p.map != null) { os.write(bytes(p.map)); initWritten = true }
                         os.write(bytes(p.url))
                         wrote++
                         status.liveSec += p.dur
@@ -237,7 +244,7 @@ object TwitchRec {
                 if (status.liveSec < seconds) delay((2000 - took).coerceAtLeast(300))
             }
         }
-        Log.i(TAG, "twitch rec: ${status.liveSec.toInt()}s live in ${(System.currentTimeMillis() - started) / 1000}s, $wrote pieces, ${status.adSkipped} ad pieces skipped, ${out.length() / 1024} KB")
+        Log.i(TAG, "twitch rec: ${status.liveSec.toInt()}s live in ${(System.currentTimeMillis() - started) / 1000}s, $wrote pieces, ${status.adSkipped} ad pieces skipped, ${if (initWritten) "fmp4" else "ts"}, ${out.length() / 1024} KB")
         if (wrote == 0) throw FriendlyError("The Twitch stream didn't give any picture. It may have gone offline.")
         watcher.cancel()
         status.liveSec

@@ -9,6 +9,25 @@ import org.junit.Test
 class TwitchRecTest {
     private val base = "https://video-weaver.example.net/v1/playlist/abc.m3u8"
 
+    @Test fun fmp4PiecesCarryTheirInitSegment() {
+        // Twitch's newer playlists (Dec 2026): fMP4 pieces after an #EXT-X-MAP init segment.
+        val pl = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-MEDIA-SEQUENCE:32743
+            #EXT-X-MAP:URI="https://cdn/init-0.mp4"
+            #EXT-X-PROGRAM-DATE-TIME:2026-12-10T15:13:59.763Z
+            #EXTINF:2.000,live
+            https://cdn/32743.mp4
+            #EXTINF:2.000,live
+            https://cdn/32744.mp4
+        """.trimIndent()
+        val p = TwitchPlaylist.parse(pl, base)
+        assertEquals(listOf("https://cdn/init-0.mp4", "https://cdn/init-0.mp4"), p.map { it.map })
+        // Old transport-stream playlists have none.
+        assertNull(TwitchPlaylist.parse("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:2.0,live\nhttps://cdn/1.ts", base).single().map)
+    }
+
     @Test fun livePiecesAreKept() {
         val pl = """
             #EXTM3U

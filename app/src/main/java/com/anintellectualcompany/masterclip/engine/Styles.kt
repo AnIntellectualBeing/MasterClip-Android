@@ -31,6 +31,8 @@ enum class CaptionLanguage(val label: String) { AUTO("Auto"), HINGLISH("Hinglish
 
 /** What to do with a stream that is live right now. */
 enum class LiveMode(val label: String) {
-    RECORD_NEXT("Record the next few minutes"),
+    // First = shown first. Clipping what already happened gives clips in about a minute; it records
+    // instead by itself when a stream can't be rewound (Twitch).
     LAST_PART("Clip what already happened"),
+    RECORD_NEXT("Record the next few minutes"),
 }

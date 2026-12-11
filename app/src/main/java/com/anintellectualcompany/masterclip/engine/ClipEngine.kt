@@ -70,6 +70,8 @@ data class EngineState(
     val clips: List<ClipInfo> = emptyList(),
     val notes: List<String> = emptyList(),
     val error: String? = null,
+    /** Stop was tapped; the job is winding down. */
+    val stopping: Boolean = false,
 )
 
 /** Everything one clip needs to be drawn, ready before the (single) renderer gets to it. */
@@ -109,6 +111,7 @@ object ClipEngine {
         if (job?.isActive == true) return
         val app = context.applicationContext
         val request = requestIn
+        runCatching { WhisperLib.abort(false) }
         Speech.newJob(request.captionLanguage)
         downloadFailed = null
         _state.value = EngineState(phase = Phase.WORKING, step = "Getting ready", total = request.count)
@@ -127,13 +130,16 @@ object ClipEngine {
                 val made = _state.value.clips
                 _state.update {
                     if (made.isEmpty()) EngineState()
-                    else it.copy(phase = Phase.DONE, step = "", notes = it.notes + "Stopped early. ${made.size} clip(s) were finished.")
+                    else it.copy(phase = Phase.DONE, step = "", notes = it.notes + (if (made.size == 1) "Stopped early. 1 clip was finished." else "Stopped early. ${made.size} clips were finished."))
                 }
             } catch (e: FriendlyError) {
                 fail(e.message ?: "Something went wrong.")
             } catch (e: OutOfMemoryError) {
                 Log.e(TAG, "out of memory", e)
                 fail("The phone ran out of memory. Close other apps, or pick fewer or shorter clips, then try again.")
+            } catch (e: SecurityException) {
+                Log.e(TAG, "no access to the video", e)
+                fail("MasterClip isn't allowed to open that video any more. Tap Back, then \"Pick a video from your phone\" and choose it again.")
             } catch (e: Throwable) {
                 Log.e(TAG, "job crashed", e)
                 fail("Something went wrong: ${e.message ?: e.javaClass.simpleName}. Please try again.")
@@ -147,6 +153,9 @@ object ClipEngine {
 
     /** Stops everything at once: yt-dlp, ffmpeg, the recording, the renderer. */
     fun cancel() {
+        if (job?.isActive != true) return
+        _state.update { it.copy(stopping = true, step = "Stopping…") }
+        runCatching { WhisperLib.abort(true) } // speech recognition runs in native code: tell it directly
         Ytdl.cancel()
         job?.cancel()
     }
@@ -172,7 +181,15 @@ object ClipEngine {
         }
     }
 
-    private fun step(text: String) = _state.update { it.copy(step = text) }
+    /** Say why there are fewer clips than asked: they would overlap otherwise. */
+    private fun fewerNote(got: Int, asked: Int) {
+        if (got in 1 until asked) note(
+            if (got == 1) "Only 1 clip fits in this video without repeating itself. Pick a shorter clip length for more."
+            else "Only $got clips fit in this video without repeating each other. Pick a shorter clip length for more."
+        )
+    }
+
+    private fun step(text: String) = _state.update { if (it.stopping) it else it.copy(step = text) }
     private fun note(text: String) = _state.update { it.copy(notes = it.notes + text) }
 
     /** One timing line per stage: how long since Make clips was tapped. */
@@ -244,13 +261,18 @@ object ClipEngine {
             if (!req.captions) return@async emptyList()
             val t = SystemClock.elapsedRealtime()
             val track = Captions.pickTrack(meta.language, meta.manualSubs, meta.autoSubs)
-            val file = track?.let { Ytdl.captions(url, it, File(work, "subs")) }
-            val words = file?.let {
+            fun read(f: File?): List<Word> = f?.let {
                 runCatching { if (it.name.endsWith(".json3")) Captions.parseJson3(it.readText()) else Captions.parseVtt(it.readText()) }
                     .getOrDefault(emptyList())
             } ?: emptyList()
-            lap("captions done in ${SystemClock.elapsedRealtime() - t} ms (${words.size} words)")
-            words
+            // Hand-made captions only time whole lines: fetch YouTube's word-timed speech track alongside.
+            val timing = Captions.timingTrack(meta.language, track, meta.manualSubs, meta.autoSubs)
+            val timedJob = timing?.let { tr -> async { runCatching { read(Ytdl.captions(url, tr, File(work, "subs-timing"))) }.getOrDefault(emptyList()) } }
+            val words = read(track?.let { Ytdl.captions(url, it, File(work, "subs")) })
+            val timed = timedJob?.await() ?: emptyList()
+            val result = if (timed.isNotEmpty()) Captions.retime(words, timed) else words
+            lap("captions done in ${SystemClock.elapsedRealtime() - t} ms (${result.size} words${if (timed.isNotEmpty()) ", word times from $timing" else ""})")
+            result
         }
 
         val moments: List<Moment>
@@ -263,6 +285,7 @@ object ClipEngine {
         lap("moments found: ${moments.joinToString { "%.0f".format(it.start) }}")
         coroutineContext.ensureActive()
         _state.update { it.copy(total = moments.size) }
+        fewerNote(moments.size, req.count)
         progress(0.2f)
 
         val out = clipsDir(context)
@@ -317,7 +340,8 @@ object ClipEngine {
         step("Listening for the best moments")
         val t = SystemClock.elapsedRealtime()
         val dashAudio = Ytdl.formats?.takeIf { meta.extractor == "Youtube" }?.let { Dash.pickAudio(it, small = true) }
-        val cap = if (dashAudio != null) SCAN_CAP_SEC else SCAN_CAP_SLOW_SEC
+        val pieceAudio = if (dashAudio == null && meta.postLive) Ytdl.formats?.let { Pieces.pickAudio(it, small = true) } else null
+        val cap = if (dashAudio != null || pieceAudio != null) SCAN_CAP_SEC else SCAN_CAP_SLOW_SEC
         val slices = Moments.scanSlices(a, b, cap)
         if (slices.size > 1) note("This is a long video, so MasterClip listened to ${slices.size} spread-out parts of it to find the best moments.")
         val wholeFile = slices.size == 1 && slices[0].first <= a + 0.5 && slices[0].second >= b - 0.5 && rs == null && re == null
@@ -334,6 +358,9 @@ object ClipEngine {
                             val got: Pair<File, Double> = if (dashAudio != null) {
                                 val f = File(work, "scan$i.m4a")
                                 f to Dash.fetch(dashAudio.url, sl.first, sl.second, f).first
+                            } else if (pieceAudio != null) {
+                                val f = File(work, "scan$i.m4a")
+                                f to Pieces.fetch(pieceAudio, sl.first, sl.second, f).first
                             } else {
                                 io { Ytdl.audio(url, work, "scan$i", if (wholeFile) null else sl.first, if (wholeFile) null else sl.second) { } } to sl.first
                             }
@@ -357,7 +384,8 @@ object ClipEngine {
         }
         lap("audio scan total ${SystemClock.elapsedRealtime() - t} ms -> ${picked.size} moments")
         if (picked.isEmpty()) {
-            note("Couldn't listen to this video, so the clips are spread across it.")
+            // A video hardly longer than one clip has nothing to choose between: no moments is normal there.
+            if (total > length * 1.5) note("Couldn't listen to this video, so the clips are spread across it.")
             return Moments.spread(meta.duration, req.count, length, rs, re)
         }
         return picked
@@ -444,6 +472,31 @@ object ClipEngine {
         val formats = Ytdl.formats
         val v = formats?.takeIf { meta.extractor == "Youtube" }?.let { Dash.pickVideo(it) }
         val a = formats?.takeIf { meta.extractor == "Youtube" }?.let { Dash.pickAudio(it, small = false) }
+        if (n == 1 && a != null) Log.i(TAG, "sound track: ${runCatching { android.net.Uri.parse(a.url).getQueryParameter("xtags") }.getOrNull() ?: "single language"}")
+        val pv = if (v == null && meta.postLive) formats?.let { Pieces.pickVideo(it) } else null
+        val pa = if (pv != null) formats?.let { Pieces.pickAudio(it, small = false) } else null
+        if (pv != null && pa != null) {
+            val vf = File(work, "v$n.mp4")
+            val af = File(work, "a$n.m4a")
+            try {
+                val (vStart, aStart) = coroutineScope {
+                    val x = async { Pieces.fetch(pv, m.start, m.end, vf) { report(0.9f * it) } }
+                    val y = async { Pieces.fetch(pa, max(0.0, m.start - 8), m.end + 8, af) }
+                    x.await().first to y.await().first
+                }
+                val out = File(work, "part$n.mp4")
+                io { Remux.merge(vf, vStart, af, aStart, out) }
+                lap("clip $n downloaded: stream pieces ${SystemClock.elapsedRealtime() - t} ms (${out.length() / 1024} KB, ${pv.height}p)")
+                report(1f)
+                return Part(out, vStart)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "piece download failed for clip $n (${e.message}); using yt-dlp", e)
+            } finally {
+                vf.delete(); af.delete()
+            }
+        }
         if (v != null && a != null) {
             val vf = File(work, "v$n.mp4")
             val af = File(work, "a$n.m4a")
@@ -581,7 +634,7 @@ object ClipEngine {
         }
         val seconds = section?.let { (it.second - it.first).roundToInt() } ?: (minutes * 60)
         val noun = if (section == null) "Recording the live stream" else "Downloading the last ${LiveMath.clock(seconds)}"
-        val recStart = SystemClock.elapsedRealtime()
+        var recStart = SystemClock.elapsedRealtime() // reset when the backup recorder starts over
         val expected = LiveMath.expectedBytes(meta.liveKbps, seconds.toDouble())
         val processing = 20 * req.count + 30 // seconds of work after the recording, a rough guess for the countdown
 
@@ -649,6 +702,7 @@ object ClipEngine {
                 } catch (e: Exception) {
                     Log.w(TAG, "twitch recorder failed (${e.message}); using yt-dlp", e)
                     recFailed = true
+                    recStart = SystemClock.elapsedRealtime()
                 } finally {
                     ts.delete()
                 }
@@ -731,9 +785,10 @@ object ClipEngine {
             emptyList()
         }
         lap("listening done ${SystemClock.elapsedRealtime() - t} ms -> ${found.size} moments ${found.joinToString { "%.0f-%.0f".format(it.start, it.end) }}")
-        if (found.isEmpty()) note("Couldn't listen to this video, so the clips are spread across it.")
+        if (found.isEmpty() && duration > length * 1.5) note("Couldn't listen to this video, so the clips are spread across it.")
         val moments = found.ifEmpty { Moments.spread(duration, req.count, length, rs, re) }
         _state.update { it.copy(total = moments.size) }
+        fewerNote(moments.size, req.count)
         progress(0.2f)
 
         val out = clipsDir(context)

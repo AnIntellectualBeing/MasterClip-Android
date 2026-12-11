@@ -30,6 +30,8 @@ object WhisperLib {
     /** [smallModel] picks which attention heads time the words: SMALL's, otherwise BASE's. */
     external fun init(path: String, libDir: String, smallModel: Boolean): Long
     external fun free(handle: Long)
+    /** true = every running recognition stops at its next step (Stop was tapped); false before a new job. */
+    external fun abort(on: Boolean)
 
     /** [vadModel] empty = listen to everything; [beam] 1 = greedy (fastest). */
     external fun run(handle: Long, pcm: FloatArray, lang: String, prompt: String, threads: Int, beam: Int, vadModel: String): ByteArray?
@@ -485,6 +487,23 @@ object Speech {
 
 /** Decodes a stretch of a file's sound to 16 kHz mono floats (what whisper wants). */
 object Pcm {
+    /** Time of the file's first picture, or null for sound-only files. */
+    fun firstVideoUs(context: Context, uri: Uri): Long? {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(context, uri, null)
+            val track = (0 until ex.trackCount).firstOrNull {
+                ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: return null
+            ex.selectTrack(track)
+            ex.sampleTime.takeIf { it >= 0 }
+        } catch (e: Exception) {
+            null
+        } finally {
+            ex.release()
+        }
+    }
+
     suspend fun decode(context: Context, uri: Uri, fromMs: Long, toMs: Long): FloatArray {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
@@ -502,7 +521,10 @@ object Pcm {
             var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var floatPcm = false
-            val base = ex.sampleTime.coerceAtLeast(0)
+            // Clip times count from the start of the file (the first picture), as the renderer cuts it.
+            // In stream recordings the sound often starts a little after the picture; counting from the
+            // first sound sample made every caption early by that gap.
+            val base = min(ex.sampleTime.coerceAtLeast(0), firstVideoUs(context, uri) ?: Long.MAX_VALUE)
             val fromUs = fromMs * 1000
             val toUs = toMs * 1000
             if (fromUs > 0) ex.seekTo(base + fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -571,6 +593,9 @@ object Pcm {
                             // The first buffer starts at or before the clip start: skip the part before it.
                             val bufStartUs = info.presentationTimeUs - base
                             acc = (fromUs - bufStartUs).coerceAtLeast(0) * rate / 1_000_000.0
+                            // Sound that starts after the clip does: silence first, so word times stay on the picture.
+                            val gapUs = (bufStartUs - fromUs).coerceIn(0, 5_000_000)
+                            repeat((gapUs * 16 / 1000).toInt()) { push(0f) }
                             started = true
                         }
                         var f = 0

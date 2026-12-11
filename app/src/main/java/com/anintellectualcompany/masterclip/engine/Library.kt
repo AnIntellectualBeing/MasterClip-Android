@@ -83,7 +83,7 @@ object Library {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0)?.substringBeforeLast('.') else null
         }
-    }.getOrNull()
+    }.getOrNull()?.takeUnless { it.isBlank() || it.all(Char::isDigit) } // the photo picker hides names: "2351"
 
     fun size(context: Context, uri: Uri): Long = runCatching {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->

@@ -13,6 +13,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -34,6 +36,8 @@ import androidx.media3.common.util.UnstableApi
 import com.anintellectualcompany.masterclip.engine.ClipEngine
 import com.anintellectualcompany.masterclip.engine.ClipRequest
 import com.anintellectualcompany.masterclip.engine.Library
+import com.anintellectualcompany.masterclip.engine.LinkCheck
+import com.anintellectualcompany.masterclip.engine.LinkInfo
 import com.anintellectualcompany.masterclip.engine.Phase
 import com.anintellectualcompany.masterclip.engine.findLink
 import com.anintellectualcompany.masterclip.engine.parseClock
@@ -45,6 +49,7 @@ import com.anintellectualcompany.masterclip.ui.DoneScreen
 import com.anintellectualcompany.masterclip.ui.FailedScreen
 import com.anintellectualcompany.masterclip.ui.HomeScreen
 import com.anintellectualcompany.masterclip.ui.Ink
+import com.anintellectualcompany.masterclip.ui.MakeBar
 import com.anintellectualcompany.masterclip.ui.MasterClipTheme
 import com.anintellectualcompany.masterclip.ui.PlayerDialog
 import com.anintellectualcompany.masterclip.ui.PostDialog
@@ -99,6 +104,18 @@ class MainActivity : ComponentActivity() {
         var recent by remember { mutableStateOf(emptyList<File>()) }
         var refresh by remember { mutableStateOf(0) }
 
+        var linkInfo by remember { mutableStateOf<LinkInfo?>(null) }
+        val link = if (choices.localUri == null) findLink(choices.url) else null
+        LaunchedEffect(link) {
+            linkInfo = null
+            if (link == null) return@LaunchedEffect
+            kotlinx.coroutines.delay(300) // typing: wait until the link stops changing
+            val info = withContext(Dispatchers.IO) { LinkCheck.check(link) } ?: return@LaunchedEffect
+            linkInfo = info
+            // Shared links look the same for videos and live streams: this is what shows the live choices.
+            if (info.live && !choices.liveHint) choices = choices.copy(liveHint = true)
+        }
+
         val sharedNow by shared
         LaunchedEffect(sharedNow) {
             sharedNow?.let { s -> choices = choices.copy(url = s.url, localUri = s.localUri, localName = s.localName, liveHint = false); shared.value = null }
@@ -136,14 +153,20 @@ class MainActivity : ComponentActivity() {
             ClipEngine.start(this, request())
         }
 
+        val onHome = state.phase == Phase.IDLE && !campaigns && !posting && !searching
         Box(Modifier.fillMaxSize().background(Ink.bg), contentAlignment = Alignment.TopCenter) {
+          Column(
+              Modifier
+                  .widthIn(max = 640.dp)
+                  .fillMaxSize()
+                  .statusBarsPadding()
+                  .navigationBarsPadding()
+                  .imePadding(),
+          ) {
             Box(
                 Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
@@ -187,6 +210,7 @@ class MainActivity : ComponentActivity() {
                         onMake = ::make,
                         recent = recent,
                         onOpenClip = { open = it },
+                        linkInfo = linkInfo,
                     )
                     Phase.WORKING -> WorkingScreen(state, onCancel = ClipEngine::cancel, onOpenClip = { open = it })
                     Phase.DONE -> DoneScreen(
@@ -198,6 +222,8 @@ class MainActivity : ComponentActivity() {
                     Phase.FAILED -> FailedScreen(state, onRetry = ::make, onBack = { ClipEngine.reset() })
                 }
             }
+            if (onHome) MakeBar(choices, onMake = ::make)
+          }
         }
 
         open?.let { f ->

@@ -44,6 +44,17 @@ object Remux {
         var shift = 0L
     }
 
+    /** Length of the ADTS header at the start of an AAC frame of [size] bytes (0 when there is none). */
+    fun adtsHeader(b: ByteBuffer, size: Int): Int {
+        if (size < 9) return 0
+        val b0 = b.get(0).toInt() and 0xFF
+        val b1 = b.get(1).toInt() and 0xFF
+        if (b0 != 0xFF || (b1 and 0xF6) != 0xF0) return 0
+        val frameLen = ((b.get(3).toInt() and 0x03) shl 11) or ((b.get(4).toInt() and 0xFF) shl 3) or ((b.get(5).toInt() and 0xE0) ushr 5)
+        if (frameLen != size) return 0 // not a header after all: the length must be this frame's
+        return if (b1 and 0x01 == 1) 7 else 9 // no CRC / with CRC
+    }
+
     fun merge(video: File, videoStartSec: Double, audio: File?, audioStartSec: Double, out: File): String {
         var vCount = 0
         var aCount = 0
@@ -90,7 +101,10 @@ object Remux {
                 buf.clear()
                 val size = ex.readSampleData(buf, 0)
                 if (size >= 0) {
-                    info.set(0, size, pts, if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                    // A raw .aac (ADTS) file hands out each frame with its 7-byte header still on. In an mp4 the
+                    // phone's decoder rejects those frames ("Invalid AAC stream": silent clips, no captions).
+                    val skip = if (track == aOut) adtsHeader(buf, size) else 0
+                    info.set(skip, size - skip, pts, if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                     muxer.writeSampleData(track, buf, info)
                 }
                 ex.advance()

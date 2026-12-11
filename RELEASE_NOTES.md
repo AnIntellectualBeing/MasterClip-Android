@@ -1,3 +1,19 @@
+# 1.2.6 — Right language, captions on the words, streams that just ended
+
+- **Live streams: "Clip what already happened" could have no sound on phones.** It took YouTube's low-quality sound track and joined it in a way the phone's own sound decoder rejects: no captions, and the clips could play silent on phones. It now takes the normal track and joins it cleanly. Tested on a live news stream: 3 clips with captions in under 2 minutes.
+- **Twitch recordings work again.** Twitch now sends many streams in a newer format; MasterClip's recorder dropped a piece it needs, so the recording couldn't be read and was made a second time (double the wait). Fixed.
+- **Shared live links are recognised.** A live stream shared from the YouTube app looks like any video link, so the live choices never showed. MasterClip now checks the link: it shows the title and length, or LIVE with the live choices. "Clip what already happened" is now the first choice (clips in about a minute instead of waiting for a recording).
+- **Shorts and other tall videos in full quality.** A 1080x1920 video was treated as "taller than 1080p" and downloaded at 480x854. Now it comes at 1080x1920.
+- **No more doubled faces.** "Face cam + gameplay" on a video without a corner cam (news, podcasts, IRL streams) put the same person on top and below, or the stream's chat in the cam spot. A face cam now has to be off to the side and hold still; otherwise the clip follows the face.
+- **Make clips is always on screen**, pinned at the bottom, and says how many clips it will make. Before, it was several screens down, even right after sharing a link.
+- Clearer messages: "1 clip ready" (not "1 clips"), why fewer clips were made from a short video, and plain words for deleted, private or country-blocked videos.
+
+- **No more videos in the wrong language.** Big YouTube videos now carry auto-dubbed sound tracks (Hindi, Spanish, Vietnamese…) next to the original. MasterClip picked the sound by bit rate only and could grab a dub (on one test video it picked Vietnamese). It now always takes the original-language track.
+- **Captions on the words.** Hand-made YouTube captions only give a time per line, so words inside a line showed up to 1.5 s late. MasterClip now takes each word's time from YouTube's own word-timed speech track and keeps the hand-made text. Tested: every checked word lands on the moment it is said.
+- **No more doubled words or "MUSIC)" in captions.** Styled caption files send every line twice, padded with invisible characters, with labels like "[Mr. Beast]" and "(upbeat music)". Those gave "IN IN REAL", "WINS WINS" and scrambled two-line captions. Fixed.
+- **Captions from speech no longer run early on stream recordings.** When the sound started a little after the picture, every word showed early by that gap.
+- **Streams that just ended work.** While YouTube is still processing a stream that just ended, MasterClip fetches the stream's own pieces instead of failing.
+
 # 1.2.5 — Captions on time
 
 - **Captions now show when the words are said.** Word times come from matching each word to the sound (DTW). The old times could be 1 second or more off, often late.

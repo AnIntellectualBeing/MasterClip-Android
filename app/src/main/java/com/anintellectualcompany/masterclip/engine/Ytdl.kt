@@ -28,6 +28,8 @@ data class VideoMeta(
     val liveAudioManifest: String? = null,
     /** Bit rate (kbit/s) of the video format chosen for live recording; used to guess the file size. */
     val liveKbps: Double = 0.0,
+    /** The stream just ended and YouTube is still processing it: only its live pieces can be fetched. */
+    val postLive: Boolean = false,
 )
 
 class FriendlyError(message: String) : Exception(message)
@@ -41,17 +43,19 @@ object Ytdl {
     /** Downloads hold the read side; replacing yt-dlp needs the write side, so it never swaps mid-download. */
     private val lock = java.util.concurrent.locks.ReentrantReadWriteLock()
 
-    /** H.264 first (every phone decodes it in hardware), never above 1080p. */
-    private const val FORMAT =
-        "bv*[vcodec^=avc1][height<=1080]+ba[ext=m4a]/bv*[vcodec^=avc1][height<=1080]+ba/" +
-            "b[ext=mp4][height<=1080]/bv*[height<=1080]+ba/b[height<=1080]/b"
+    /** H.264 first (every phone decodes it in hardware), never above 1080p. The size limit is in [SORT]:
+     * "res" is the short side, so a 1080x1920 Short is 1080p (a height<=1080 filter dropped it to 480x854). */
+    private const val FORMAT = "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/b[ext=mp4]/bv*+ba/b"
+    private const val SORT = "res:1080"
 
     /** Live: 720p keeps the recording small enough for a phone (about 33 MB a minute at the top). */
-    private const val FORMAT_LIVE =
-        "bv*[vcodec^=avc1][height<=720]+ba/b[vcodec^=avc1][height<=720]/bv*[height<=720]+ba/b[height<=720]/b/w"
+    private const val FORMAT_LIVE = "bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]/bv*+ba/b/w"
+    private const val SORT_LIVE = "res:720"
 
-    /** Smallest sound track: only used to find loud moments. */
-    const val FORMAT_AUDIO = "599/139/600/249/audio_only/wa/ba/w"
+    /** Smallest sound track in the video's own language: only used to find loud moments. Videos with
+     * YouTube's dubbed tracks name them 139-0, 139-1… so plain "139" misses and "wa" could pick a dub. */
+    const val FORMAT_AUDIO = "599/139/600/249/wa[format_note*=original]/ba[format_note*=original]/audio_only/" +
+        "wa[language_preference>=0]/wa/ba/w"
 
     @Synchronized
     fun ensure(context: Context) {
@@ -180,7 +184,10 @@ object Ytdl {
             try {
                 val t = System.currentTimeMillis()
                 val (meta, json, text) = readInfo(url, fast = true)
-                val usable = if (meta.isLive) meta.liveManifest != null else formats(json)?.let { Dash.pickVideo(it) != null && Dash.pickAudio(it, false) != null } == true
+                val usable = if (meta.isLive) meta.liveManifest != null else formats(json)?.let {
+                    (Dash.pickVideo(it) != null && Dash.pickAudio(it, false) != null) ||
+                        (meta.postLive && Pieces.pickVideo(it) != null && Pieces.pickAudio(it, false) != null)
+                } == true
                 if (usable) {
                     Log.i(TAG, "info (fast client) in ${System.currentTimeMillis() - t} ms")
                     keep(workDir, json, text)
@@ -244,7 +251,7 @@ object Ytdl {
                 var bestH = -1
                 for (i in 0 until arr.length()) {
                     val f = arr.optJSONObject(i) ?: continue
-                    val h = f.optInt("height", 0)
+                    val h = Dash.shortSide(f)
                     val vc = f.optString("vcodec", "none")
                     val proto = f.optString("protocol", "")
                     if (h in 1..720 && vc != "none" && proto.startsWith("m3u8") && h > bestH) {
@@ -253,14 +260,7 @@ object Ytdl {
                         kbps = f.optDouble("tbr", 0.0).takeIf { !it.isNaN() } ?: 0.0
                     }
                 }
-                var bestA = -1.0
-                for (i in 0 until arr.length()) {
-                    val f = arr.optJSONObject(i) ?: continue
-                    if (f.optString("vcodec", "none") != "none" || f.optString("acodec", "") == "none") continue
-                    if (!f.optString("protocol", "").startsWith("m3u8")) continue
-                    val abr = f.optDouble("abr", f.optDouble("tbr", 0.0)).takeIf { !it.isNaN() } ?: 0.0
-                    if (abr > bestA) { bestA = abr; audioManifest = f.optString("url").ifBlank { null } }
-                }
+                audioManifest = liveAudio(arr)?.optString("url")?.ifBlank { null }
             }
         }
         return VideoMeta(
@@ -276,7 +276,30 @@ object Ytdl {
             liveManifest = manifest,
             liveAudioManifest = audioManifest,
             liveKbps = kbps,
+            postLive = json.optString("live_status") == "post_live",
         )
+    }
+
+    /**
+     * The live sound track to fetch. YouTube lists two with no bit rate: 233 "low" (HE-AAC, 48 kbit/s) and
+     * 234 "high" (AAC-LC, 128 kbit/s). Picking "the highest bit rate" took whichever came first, 233, which
+     * the phone's own AAC decoder rejects once joined: clips with no captions that played silent on phones.
+     */
+    fun liveAudio(formats: org.json.JSONArray): org.json.JSONObject? {
+        var best: org.json.JSONObject? = null
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (i in 0 until formats.length()) {
+            val f = formats.optJSONObject(i) ?: continue
+            if (f.optString("vcodec", "none") != "none" || f.optString("acodec", "") == "none") continue
+            if (!f.optString("protocol", "").startsWith("m3u8")) continue
+            val note = f.optString("format_note", "").lowercase()
+            val abr = f.optDouble("abr", f.optDouble("tbr", 0.0)).takeIf { !it.isNaN() } ?: 0.0
+            val score = Dash.languageRank(f) * 10_000.0 +
+                (if (f.optString("format_id").startsWith("234") || "high" in note) 1000.0 else 0.0) +
+                (if (f.optString("format_id").startsWith("233") || "low" in note) -1000.0 else 0.0) + abr
+            if (score > bestScore) { bestScore = score; best = f }
+        }
+        return best
     }
 
     // ------------------------------------------------------------ downloads
@@ -287,6 +310,7 @@ object Ytdl {
         dir.listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() }
         exec(url, "sec-" + UUID.randomUUID(), onProgress) {
             addOption("-f", FORMAT)
+            addOption("-S", SORT)
             addOption("--download-sections", "*%.2f-%.2f".format(java.util.Locale.US, start, end))
             addOption("--merge-output-format", "mp4")
             addOption("--no-playlist")
@@ -327,6 +351,7 @@ object Ytdl {
         dir.listFiles { f -> f.name.startsWith("$name.") }?.forEach { it.delete() }
         exec(url, "live-" + UUID.randomUUID(), null) {
             addOption("-f", FORMAT_LIVE)
+            addOption("-S", SORT_LIVE)
             addOption("--no-playlist")
             addOption("--merge-output-format", "mp4")
             addOption("--no-mtime")
@@ -372,7 +397,13 @@ object Ytdl {
             "members-only" in e || "join this channel" in e -> "That video is for channel members only."
             "age" in e && ("restricted" in e || "confirm your age" in e) -> "That video is age-restricted, so it can't be opened without signing in."
             "is not a valid url" in e || "unsupported url" in e -> "That link isn't a video MasterClip can open. Copy the video's link from YouTube or Twitch."
-            "video unavailable" in e || "has been removed" in e || "404" in e -> "That video isn't available any more."
+            "not made this video available in your country" in e || "blocked it in your country" in e || "not available in your country" in e ->
+                "That video is blocked in your country."
+            "account associated with this video has been terminated" in e || "removed for violating" in e ->
+                "That video was taken down by YouTube."
+            "drm" in e && "protected" in e -> "That video is copy-protected, so it can't be clipped."
+            "video unavailable" in e || "video is unavailable" in e || "has been removed" in e || "does not exist" in e || "404" in e ->
+                "That video isn't available. It may be deleted or private, or the link is wrong."
             "premieres in" in e || "live event will begin" in e -> "That video hasn't started yet."
             "subscriber" in e && "only" in e -> "That video is for subscribers only."
             "no space" in e -> "Your phone is out of space. Free some space and try again."
@@ -381,7 +412,9 @@ object Ytdl {
                 "Couldn't reach the internet. Check your Wi-Fi or mobile data, then tap Try again."
             "http error 429" in e || "too many requests" in e -> "The site is busy. Wait a minute and try again."
             else -> "Couldn't open this video. " + (err.lineSequence().lastOrNull { it.contains("ERROR") }
-                ?.substringAfter("ERROR:")?.trim()?.take(160) ?: "Check the link and your internet, then try again.")
+                ?.substringAfter("ERROR:")?.trim()
+                ?.replace(Regex("""^\[[\w:.-]+\]\s*[\w-]*:\s*"""), "")  // "[youtube] abc123: " is noise for people
+                ?.take(160)?.ifBlank { null } ?: "Check the link and your internet, then try again.")
         }
     }
 }

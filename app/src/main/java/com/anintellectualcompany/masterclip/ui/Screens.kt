@@ -64,7 +64,7 @@ data class Choices(
     val captionQuality: com.anintellectualcompany.masterclip.engine.CaptionQuality = com.anintellectualcompany.masterclip.engine.CaptionQuality.AUTO,
     val captionLanguage: com.anintellectualcompany.masterclip.engine.CaptionLanguage = com.anintellectualcompany.masterclip.engine.CaptionLanguage.AUTO,
     val liveMinutes: Int = 10,
-    val liveMode: LiveMode = LiveMode.RECORD_NEXT,
+    val liveMode: LiveMode = LiveMode.LAST_PART,
     /** Set when a search result says this stream is live right now. */
     val liveHint: Boolean = false,
     /** Set by Campaigns > Clip for this. Not remembered between launches. */
@@ -82,12 +82,11 @@ fun HomeScreen(
     onMake: () -> Unit,
     recent: List<File>,
     onOpenClip: (File) -> Unit,
+    linkInfo: com.anintellectualcompany.masterclip.engine.LinkInfo? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     var showRange by remember { mutableStateOf(choices.from.isNotBlank() || choices.to.isNotBlank()) }
-    val rangeOk = (choices.from.isBlank() || parseClock(choices.from) != null) && (choices.to.isBlank() || parseClock(choices.to) != null)
     val isLive = choices.localUri == null && (choices.liveHint || Search.looksLive(findLink(choices.url)))
-    val hasSource = choices.localUri != null || findLink(choices.url) != null
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column {
@@ -116,6 +115,7 @@ fun HomeScreen(
                         }) { Text("Paste", color = Ink.brand, fontWeight = FontWeight.Bold) }
                     },
                 )
+                linkInfo?.let { LinkPreview(it) }
                 Center("or", size = 13)
                 SoftButton("Search YouTube and Twitch streams", Modifier.fillMaxWidth(), onSearch)
                 SoftButton("Pick a video from your phone", Modifier.fillMaxWidth(), onPickVideo)
@@ -215,15 +215,53 @@ fun HomeScreen(
             }
         }
 
-        BigButton("Make clips", enabled = hasSource && rangeOk, onClick = onMake)
-        if (!hasSource) Center("Paste a link or pick a video to start", size = 13)
-
         if (recent.isNotEmpty()) {
             Gap(6)
             Label("YOUR CLIPS (${recent.size})")
             ClipGrid(recent.take(30), onOpenClip)
         }
         Gap(20)
+    }
+}
+
+/** The video's title and length (or LIVE) under the link, so people see the right video was picked. */
+@Composable
+fun LinkPreview(info: com.anintellectualcompany.masterclip.engine.LinkInfo) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ink.soft).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            info.live -> Text("● LIVE", color = Ink.bad, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+            info.upcoming -> Text("NOT STARTED", color = Ink.muted, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+            info.durationSec > 0 -> Text(com.anintellectualcompany.masterclip.engine.clock(info.durationSec.toDouble()), color = Ink.muted, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+        Spacer(Modifier.size(10.dp))
+        Text(info.title, color = Ink.text, fontSize = 14.sp, maxLines = 2, modifier = Modifier.weight(1f))
+    }
+    if (info.upcoming) Text("This stream hasn't started yet. Come back when it's live.", color = Ink.bad, fontSize = 12.sp)
+}
+
+/** True when the start screen has everything a job needs. */
+fun canMake(choices: Choices): Boolean {
+    val rangeOk = (choices.from.isBlank() || parseClock(choices.from) != null) && (choices.to.isBlank() || parseClock(choices.to) != null)
+    return (choices.localUri != null || findLink(choices.url) != null) && rangeOk
+}
+
+/** The Make clips button, pinned under the start screen so it is always in reach (also right after a share). */
+@Composable
+fun MakeBar(choices: Choices, onMake: () -> Unit) {
+    val hasSource = choices.localUri != null || findLink(choices.url) != null
+    Column(Modifier.fillMaxWidth().background(Ink.bg).padding(horizontal = 16.dp, vertical = 10.dp)) {
+        BigButton(
+            when {
+                !hasSource -> "Paste a link or pick a video"
+                choices.count == 1 -> "Make 1 clip"
+                else -> "Make ${choices.count} clips"
+            },
+            enabled = canMake(choices),
+            onClick = onMake,
+        )
     }
 }
 
@@ -273,7 +311,7 @@ fun WorkingScreen(state: EngineState, onCancel: () -> Unit, onOpenClip: (File) -
             ClipGrid(state.clips.map { File(it.path) }, onOpenClip)
         }
         Notes(state.notes)
-        SoftButton("Stop", Modifier.fillMaxWidth(), onCancel)
+        SoftButton(if (state.stopping) "Stopping…" else "Stop", Modifier.fillMaxWidth()) { if (!state.stopping) onCancel() }
     }
 }
 
@@ -284,7 +322,7 @@ fun DoneScreen(state: EngineState, onOpenClip: (File) -> Unit, onShareAll: () ->
         Box(Modifier.size(56.dp).clip(CircleShape).background(Ink.goodSoft), contentAlignment = Alignment.Center) {
             Text("✓", color = Ink.good, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         }
-        Text("${state.clips.size} clips ready", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = Ink.text)
+        Text(if (state.clips.size == 1) "1 clip ready" else "${state.clips.size} clips ready", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, color = Ink.text)
         Text("Saved to your Gallery in Movies › MasterClip. Tap a clip to watch or share it.", color = Ink.muted)
         Notes(state.notes)
         ClipGrid(state.clips.map { File(it.path) }, onOpenClip)
